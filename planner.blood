@@ -277,6 +277,134 @@ pub fn planner_configured(cfg: Config) -> bool {
     normalize_provider_name(cfg.model_provider.clone()) != "none"
 }
 
+pub struct FolderRequest {
+    pub name: str
+    pub place: str
+}
+
+fn clean_place(value: str) -> str {
+    let place: str = value.trim()
+    if std.text.eq_ignore_ascii_case(place.clone(), "home") || std.text.eq_ignore_ascii_case(place.clone(), "my home") {
+        return "".clone()
+    }
+    if std.text.eq_ignore_ascii_case(place.clone(), "my documents") { return "documents".clone() }
+    if std.text.eq_ignore_ascii_case(place.clone(), "my downloads") { return "downloads".clone() }
+    if std.text.eq_ignore_ascii_case(place.clone(), "my desktop") { return "desktop".clone() }
+    if place.ends_with(" folder") {
+        return place[0u64..place.len() - 7u64].trim().clone()
+    }
+    if place.ends_with(" directory") {
+        return place[0u64..place.len() - 10u64].trim().clone()
+    }
+    place.clone()
+}
+
+fn strip_name_word(value: str) -> str {
+    let lower: str = std.text.lower(value.trim())
+    if lower.starts_with("called ") { return value.trim()[7u64..value.trim().len()].trim().clone() }
+    if lower.starts_with("named ") { return value.trim()[6u64..value.trim().len()].trim().clone() }
+    value.trim().clone()
+}
+
+/// Parses "create folder notes", "make a folder called notes in documents".
+pub fn parse_create_folder_request(text: str) -> Option<FolderRequest> {
+    let prefixes: [str; 10] = [
+        "create a folder called", "create a folder named", "make a folder called", "make a folder named",
+        "create folder", "make folder", "new folder", "create a folder", "make a folder", "create directory",
+    ]
+    for prefix in prefixes {
+        if extract_after_prefix(text, prefix) is .Some(rest) {
+            let cleaned: str = strip_name_word(rest)
+            if cleaned.is_empty() { return .None }
+            let parts: Vec<str> = std.text.split(cleaned.clone(), " in ")
+            if parts.len() >= 2u64 {
+                let name: str = ""
+                let k: u64 = 0u64
+                while k + 1u64 < parts.len() {
+                    if !name.is_empty() { name.push(" in ") }
+                    name.push(parts[k].trim())
+                    k += 1u64
+                }
+                let place: str = clean_place(parts[parts.len() - 1u64].clone())
+                return .Some(FolderRequest { name: name.trim().clone(), place })
+            }
+            return .Some(FolderRequest { name: cleaned, place: "".clone() })
+        }
+    }
+    .None
+}
+
+fn clean_open_target(value: str) -> str {
+    let target: str = value.trim()
+    if std.text.eq_ignore_ascii_case(target.clone(), "home") { return "home".clone() }
+    if target.starts_with("the ") {
+        let rest: str = target[4u64..target.len()].trim().clone()
+        if rest.ends_with(" folder") {
+            return rest[0u64..rest.len() - 7u64].trim().clone()
+        }
+        if rest.ends_with(" directory") {
+            return rest[0u64..rest.len() - 10u64].trim().clone()
+        }
+        return rest
+    }
+    if target.ends_with(" folder") {
+        return target[0u64..target.len() - 7u64].trim().clone()
+    }
+    if target.ends_with(" directory") {
+        return target[0u64..target.len() - 10u64].trim().clone()
+    }
+    target.clone()
+}
+
+/// Parses "open folder downloads", "open the folder notes", "show folder ~/Projects".
+pub fn parse_open_folder_request(text: str) -> Option<str> {
+    let trimmed: str = text.trim()
+    if std.text.eq_ignore_ascii_case(trimmed.clone(), "open folder") || std.text.eq_ignore_ascii_case(trimmed.clone(), "open the folder") {
+        return .Some("".clone())
+    }
+    let prefixes: [str; 7] = [
+        "open the folder", "open folder", "open the directory", "open directory",
+        "go to folder", "show folder", "show me the folder",
+    ]
+    for prefix in prefixes {
+        if extract_after_prefix(trimmed, prefix) is .Some(rest) {
+            return .Some(clean_open_target(rest))
+        }
+    }
+    let lower: str = std.text.lower(trimmed.clone())
+    if lower.starts_with("open the ") && lower.ends_with(" folder") {
+        let inner: str = trimmed[9u64..trimmed.len() - 7u64].trim().clone()
+        if !inner.is_empty() { return .Some(inner) }
+    }
+    .None
+}
+
+/// Parses explicit app requests: "open app firefox", "launch spotify", "start files".
+pub fn parse_app_request(text: str) -> Option<str> {
+    let prefixes: [str; 12] = [
+        "open the application", "open application", "open the app", "open app",
+        "launch the application", "launch application", "launch the app", "launch app",
+        "start the app", "start app", "launch", "start",
+    ]
+    for prefix in prefixes {
+        if extract_after_prefix(text, prefix) is .Some(rest) {
+            let query: str = rest.trim()
+            if !query.is_empty() { return .Some(query.clone()) }
+        }
+    }
+    .None
+}
+
+fn is_url_target(target: str) -> bool {
+    let lower: str = std.text.lower(target.trim())
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn dry_run_open_folder(cfg: Config, target: str) -> HandleOutcome needs { std.sys.Stdio } {
+    logf("dry run: would open folder \"${target}\"")
+    HandleOutcome { handled: true, message: "Would open folder \"${target}\" (dry run)".clone() }
+}
+
 /// Handles natural desktop templates and optional planner fallback for a transcript
 /// that did not match a configured skill phrase.
 pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> Result<HandleOutcome, str> needs { std.sys.Host } {
@@ -318,6 +446,125 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> Result
                 logf("type failed: ${e}")
                 return .Err(e)
             },
+        }
+    }
+
+    if parse_open_folder_request(trimmed) is .Some(target) {
+        if cfg.dry_run {
+            logf("dry run: would open folder \"${target}\"")
+            return .Ok(HandleOutcome { handled: true, message: "Would open folder \"${target}\" (dry run)".clone() })
+        }
+        match open_folder(target.clone()) {
+            .Ok(message) => {
+                logf(message.clone())
+                return .Ok(HandleOutcome { handled: true, message })
+            },
+            .Err(e) => {
+                logf("open folder failed: ${e}")
+                return .Err(e)
+            },
+        }
+    }
+    if parse_app_request(trimmed) is .Some(query) {
+        if cfg.dry_run {
+            logf("dry run: would open app \"${query}\"")
+            return .Ok(HandleOutcome { handled: true, message: "Would open app \"${query}\" (dry run)".clone() })
+        }
+        match launch_app(query.clone()) {
+            .Ok(name) => {
+                let message: str = "Opened application ${name}"
+                logf(message.clone())
+                return .Ok(HandleOutcome { handled: true, message })
+            },
+            .Err(e) => {
+                logf("open app failed: ${e}")
+                return .Err(e)
+            },
+        }
+    }
+    if parse_create_folder_request(trimmed) is .Some(request) {
+        let place_note: str = if request.place.is_empty() { "".clone() } else { " in ${request.place}" }
+        if cfg.dry_run {
+            logf("dry run: would create folder \"${request.name}\"${place_note}")
+            return .Ok(HandleOutcome { handled: true, message: "Would create folder \"${request.name}\"${place_note} (dry run)".clone() })
+        }
+        match create_folder(request.name.clone(), request.place.clone()) {
+            .Ok(message) => {
+                logf(message.clone())
+                return .Ok(HandleOutcome { handled: true, message })
+            },
+            .Err(e) => {
+                logf("create folder failed: ${e}")
+                return .Err(e)
+            },
+        }
+    }
+    if extract_after_prefix(trimmed, "open") is .Some(raw_target) {
+        let target: str = clean_open_target(raw_target)
+        if !target.is_empty() {
+            if is_url_target(target) {
+                if cfg.dry_run {
+                    logf("dry run: would open ${target}")
+                    return .Ok(HandleOutcome { handled: true, message: "Would open ${target} (dry run)".clone() })
+                }
+                match launch_with_xdg(target.clone(), target.clone()) {
+                    .Ok(_) => {
+                        let message: str = "Opened ${target}"
+                        logf(message.clone())
+                        return .Ok(HandleOutcome { handled: true, message })
+                    },
+                    .Err(e) => {
+                        logf("open failed: ${e}")
+                        return .Err(e)
+                    },
+                }
+            }
+            // Try a known/relative folder first, then an installed desktop app.
+            match resolve_folder(target.clone()) {
+                .Ok(path) => {
+                    if cfg.dry_run {
+                        logf("dry run: would open folder ${path}")
+                        return .Ok(HandleOutcome { handled: true, message: "Would open folder ${path} (dry run)".clone() })
+                    }
+                    match launch_with_xdg(path.clone(), "folder") {
+                        .Ok(_) => {
+                            let message: str = "Opened folder ${path}"
+                            logf(message.clone())
+                            return .Ok(HandleOutcome { handled: true, message })
+                        },
+                        .Err(e) => {
+                            logf("open folder failed: ${e}")
+                            return .Err(e)
+                        },
+                    }
+                },
+                .Err(_) => {},
+            }
+            match find_desktop_app(target.clone()) {
+                .Some(app) => {
+                    if cfg.dry_run {
+                        logf("dry run: would open application ${app.name}")
+                        return .Ok(HandleOutcome { handled: true, message: "Would open application ${app.name} (dry run)".clone() })
+                    }
+                    match launch_desktop_app(app.clone()) {
+                        .Ok(name) => {
+                            let message: str = "Opened application ${name}"
+                            logf(message.clone())
+                            return .Ok(HandleOutcome { handled: true, message })
+                        },
+                        .Err(e) => {
+                            logf("open app failed: ${e}")
+                            return .Err(e)
+                        },
+                    }
+                },
+                .None => {},
+            }
+            if !planner_configured(cfg) {
+                let message: str = "could not find an application or folder named \"${target}\""
+                logf(message.clone())
+                return .Err(message)
+            }
         }
     }
 
@@ -378,4 +625,57 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> Result
         .Ok(message) => .Ok(HandleOutcome { handled: true, message: message ?? "" }),
         .Err(e) => .Err(e),
     }
+}
+
+fn is_deterministic_segment(skills: [Skill], text: str) -> bool {
+    let trimmed: str = text.trim()
+    if trimmed.is_empty() { return false }
+    if find_leading_skill(skills, trimmed.clone()) is .Some(_) { return true }
+    let prefixes: [str; 5] = ["focus", "switch to", "go to", "type", "open"]
+    for prefix in prefixes {
+        if extract_after_prefix(trimmed, prefix) is .Some(_) { return true }
+    }
+    if parse_open_folder_request(trimmed) is .Some(_) { return true }
+    if parse_app_request(trimmed) is .Some(_) { return true }
+    if parse_create_folder_request(trimmed) is .Some(_) { return true }
+    false
+}
+
+/// Splits a spoken chain such as "open terminal and take a screenshot" into
+/// deterministic command segments. If any segment does not look like a command
+/// (for example a folder named "research and development"), the whole phrase
+/// is returned unchanged instead of being split incorrectly.
+pub fn split_command_chain(skills: [Skill], text: str) -> Vec<str> {
+    let original: str = text.trim().clone()
+    if original.is_empty() {
+        let empty: Vec<str> = Vec.with_capacity(1u64)
+        empty.push(original)
+        return empty
+    }
+    let separators: [str; 5] = [" and then ", " then ", " and ", "; ", ", "]
+    let parts: Vec<str> = Vec.with_capacity(4u64)
+    parts.push(original.clone())
+    for separator in separators {
+        let next: Vec<str> = Vec.with_capacity(4u64)
+        for part in parts.view_of() {
+            for piece in std.text.split(part.clone(), separator) {
+                let trimmed: str = piece.trim()
+                if !trimmed.is_empty() { next.push(trimmed.clone()) }
+            }
+        }
+        parts = next
+    }
+    if parts.len() <= 1u64 {
+        let single: Vec<str> = Vec.with_capacity(1u64)
+        single.push(original)
+        return single
+    }
+    for part in parts.view_of() {
+        if !is_deterministic_segment(skills, part.clone()) {
+            let single: Vec<str> = Vec.with_capacity(1u64)
+            single.push(original)
+            return single
+        }
+    }
+    parts
 }

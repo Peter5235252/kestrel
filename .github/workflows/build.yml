@@ -18,7 +18,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ca-certificates curl tar bzip2 clang python3
+            ca-certificates curl tar bzip2 clang python3 jq openssl
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
         run: bash scripts/fetch-deps.sh
 
       - name: Shell syntax
-        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh tests/planner_desktop_test.sh tests/provider_test.sh
+        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/fetch-hex.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh tests/planner_desktop_test.sh tests/provider_test.sh tests/capabilities_test.sh
 
       - name: Service manager tests
         run: bash tests/service_managers_test.sh
@@ -52,6 +52,15 @@ jobs:
           mkdir -p dist
           blood build kestrel.main -o dist/kestrel
 
+      - name: Cache bundled Hex
+        uses: actions/cache@v4
+        with:
+          path: build/hex-cache
+          key: hex-3.9.1-linux-x64
+
+      - name: Fetch bundled Hex
+        run: bash scripts/fetch-hex.sh dist/lib/hex
+
       - name: Package
         run: |
           set -euo pipefail
@@ -64,6 +73,9 @@ jobs:
           cp README.md LICENSE packaging/kestrel.1 dist/
           cp vendor/sherpa-onnx/lib/libsherpa-onnx-c-api.so dist/lib/
           cp vendor/sherpa-onnx/lib/libonnxruntime.so dist/lib/
+          cp packaging/hex/LICENSE dist/HEX-LICENSE
+          cp packaging/hex/THIRD_PARTY_NOTICES.md dist/HEX-THIRD-PARTY-NOTICES.md
+          test -x dist/lib/hex
           TARBALL="kestrel-${NAME}-x86_64-linux.tar.gz"
           tar -C dist -czf "${TARBALL}" .
           sha256sum "${TARBALL}" > "${TARBALL}.sha256"
@@ -73,6 +85,9 @@ jobs:
 
       - name: Planner/desktop test
         run: bash tests/planner_desktop_test.sh ./dist/kestrel
+
+      - name: Capabilities test
+        run: bash tests/capabilities_test.sh ./dist/kestrel
 
       - name: Model provider test
         run: bash tests/provider_test.sh ./dist/kestrel

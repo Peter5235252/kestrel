@@ -15,7 +15,7 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.4.1
+## What works in 0.5.0
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
@@ -30,13 +30,24 @@ Successor to the archived
   word-start pieces (`▁K` is missing; `▁k` exists). An adaptive RMS gate tracks the room-noise floor, so
   steady background noise stops triggering Chinese/English ASR hallucinations.
   Wake and command can be spoken in one breath.
-- **41 built-in skill phrases** for common Linux actions: terminal, browser,
+- **47 built-in skill phrases** for common Linux actions: terminal, browser,
   files, lock, media, volume, screenshots, OCR screen context, window control,
-  Hex/OpenCode, cancel.
+  bundled Hex/OpenCode, cancel.
 - **Custom skills** in `~/.config/kestrel/config.toml`: bind a phrase to a local
   shell command, optionally with on-demand screen/AT-SPI context.
 - **Natural desktop templates** — `focus <window>`, `switch to <window>`,
   `go to <window>`, `type <text>`.
+- **Folders, apps and chained commands** — `open folder downloads`,
+  `open folder ~/Projects`, `open the downloads folder`, `create folder notes`,
+  `create folder notes in documents`, `open app firefox` / `open firefox` /
+  `launch spotify`. Chain deterministic commands with “and”: “open terminal and
+  take a screenshot” or “create folder notes in documents and open folder
+  documents”. “and” inside a folder name is kept intact, and commands wait for
+  the end of the utterance so chains are not cut off.
+- **Hex bundled in Kestrel** — release tarballs ship the official Hex 3.9.1
+  Linux binary under `lib/hex` (installed to `~/.local/lib/kestrel/hex`), so
+  `dictate` and `open hex` work without a separate Hex installation.
+  `KESTREL_HEX` overrides the binary path.
 - **Optional local/cloud planner** — use a built-in provider (OpenAI, Anthropic,
   Gemini, DeepSeek, OpenRouter, Groq/Together/Fireworks/Mistral/xAI/Cerebras,
   custom OpenAI-compatible, Ollama/LM Studio/llama.cpp/vLLM) or a custom
@@ -89,8 +100,10 @@ Successor to the archived
   - `wpctl`, `pactl`, or `amixer` — volume and mute
   - `loginctl` / `swaylock` / `hyprlock` / `i3lock` — lock screen
   - `wl-copy` or `xclip` — copy OCR text to clipboard
-  - `hex` — Hex dictation skills
   - `opencode` — OpenCode skills
+- Hex is **bundled** with Kestrel releases (no separate Hex install needed).
+  Hex brings its own speech model download on first use. Set
+  `KESTREL_HEX=/path/to/hex` to use an external Hex instead.
 
 ## Install
 
@@ -107,7 +120,7 @@ streaming ASR model, and configures a service matched to your init system.
 | `~/.local/bin/kestrel` | Binary |
 | `~/.local/bin/kestrel-help` | Help script |
 | `~/.local/share/man/man1/kestrel.1` | Man page |
-| `~/.local/lib/kestrel/` | Bundled `sherpa-onnx` 2.0.4 and `onnxruntime` |
+| `~/.local/lib/kestrel/` | Bundled `sherpa-onnx` 2.0.4, `onnxruntime`, `hex` 3.9.1, Hex license/notices |
 | `~/.local/share/kestrel/asr-models/...` | 2026 streaming ASR model |
 | `~/.local/share/kestrel/service/` | Helper scripts for runit/s6/autostart |
 | `~/.local/state/kestrel/` | Screen context, accessibility context, logs |
@@ -219,7 +232,7 @@ breath):
 | --- | --- |
 | open terminal / terminal | Open a terminal window running `$SHELL` |
 | open browser / browser | Open the default browser |
-| open files / file manager | Open `xdg-open $HOME` |
+| open files / open file manager / file manager | Open `xdg-open $HOME` |
 | lock screen / lock | Lock via `loginctl` or a local locker |
 | play music / pause music / pause | Toggle playback via `playerctl` |
 | next track / next song | Next track via `playerctl` |
@@ -227,19 +240,60 @@ breath):
 | volume up / louder | Raise output volume 5% |
 | volume down / quieter | Lower output volume 5% |
 | mute / unmute | Toggle output mute |
-| take screenshot / screenshot | Capture to `~/Pictures/Screenshots/kestrel-<ns>.png` |
+| take screenshot / take a screenshot / screenshot | Capture to `~/Pictures/Screenshots/kestrel-<ns>.png` |
 | what is on my screen / what's on my screen / look at screen / screen context | Capture once, OCR + AT-SPI, copy OCR text to clipboard |
 | next window / switch window | Focus next window (Sway/Hyprland/kdotool/X11) |
 | previous window | Focus previous window |
 | close window | Close the active window |
-| dictate / toggle dictation | Toggle Hex voice dictation |
-| open hex | Start/show Hex |
+| dictate / toggle dictation | Toggle bundled Hex voice dictation |
+| open hex | Start/show bundled Hex |
 | open opencode | Open OpenCode |
 | continue opencode / resume opencode | Resume last OpenCode session |
 | stop opencode | Interrupt active OpenCode responses |
 | never mind / cancel | Cancel the listening window |
 
 Built-in skills are deterministic: no LLM call and no network request.
+
+### Folders, apps, chaining and Hex
+
+These work without a model provider:
+
+| Request | Behavior |
+| --- | --- |
+| `open folder downloads` / `open downloads` | Open a known XDG folder (localized via `xdg-user-dir`) |
+| `open the downloads folder` | Same, with natural phrasing |
+| `open folder ~/Projects` / `open folder /tmp` | Open a `~` or absolute directory |
+| `open folder <name>` | Look in home, Documents, Downloads and Desktop |
+| `create folder notes` | Create `~/notes` |
+| `create folder notes in documents` | Create under documents/downloads/desktop/home |
+| `open app firefox` / `open firefox` | Find a `.desktop` entry by Name/desktop id and launch it |
+| `launch spotify` / `start spotify` | Explicit app launch |
+| `open https://example.com` | Open a URL with `xdg-open` |
+| `take a screenshot` | Built-in shortcut for `take screenshot` |
+
+**Chaining:** join deterministic commands with `and`, `then`, `and then`, `;`
+or `,`: “open terminal and take a screenshot”, “create folder notes in
+documents and open folder documents”, “volume up and open browser”. The phrase
+is split only when every segment looks like a command, so “create folder
+research and development” stays one folder. The listener waits for an ASR
+endpoint (about 1.2 s of silence) or the five-second silence timeout before
+dispatching, which lets the complete chain arrive first. The worker executes
+segments in order and sends one summary.
+
+**Apps** are resolved from XDG desktop entries (`$XDG_DATA_HOME/applications`,
+`$XDG_DATA_DIRS`, Flatpak exports) and launched with `gtk-launch` or `gio
+launch`, falling back to a parsed `Exec=` line (including `Terminal=true`
+entries). No shell is involved.
+
+**Hex dictation** is bundled: `scripts/fetch-hex.sh` verifies the official
+pinned Hex 3.9.1 binary (SHA-256 and Anomaly release-service ed25519 signature)
+and the release tarball includes it at `lib/hex`; `install.sh` installs it to
+`~/.local/lib/kestrel/hex`. Kestrel resolves `KESTREL_HEX`, then PATH, then the
+installed bundle, then a tarball-relative `lib/hex`. Hex is MIT-licensed; its
+license and third-party notices ship as `HEX-LICENSE` and
+`HEX-THIRD-PARTY-NOTICES.md`. Hex downloads its own speech model on first use.
+`dictate` starts Hex automatically when needed, and Kestrel still yields while
+Hex reports recording.
 
 ### Natural requests and optional planner
 
@@ -562,19 +616,21 @@ missing optional tools are warnings.
 | `wav.blood` | pure-Blood WAV reader + offline ASR test mode |
 | `skills.blood` | built-in skill registry, custom `[[skills]]`, fuzzy wake and leading-skill matching |
 | `planner.blood` | plan JSON parsing, planner invocation, natural templates |
-| `desktop.blood`, `actions.blood`, `screen.blood` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR |
+| `desktop.blood`, `actions.blood`, `screen.blood` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR, folder/app launching |
 | `config.blood`, `control.blood`, `diagnostics.blood`, `notify.blood` | config/CLI, control files, doctor/calibrate, async notifications and sound cues |
 | `launcher.blood`, `opencode.blood`, `hex.blood`, `help.blood`, `wav.blood` | terminal launching, integrations, help, WAV test |
 | `gate.blood`, `audio.blood`, `ffi.blood` | adaptive noise-floor RMS gate, audio capture, FFI boundary + Blood child reaping |
+| `packaging/hex/` | bundled Hex license and third-party notices |
 | `native/audio.c` | only remaining C file: miniaudio microphone-capture bridge |
 
 ## Build
 
 Builds run on GitHub Actions (Ubuntu 24.04, Blood 0.0.19, Clang). The workflow
 fetches and verifies pinned native deps (sherpa-onnx 2.0.4), runs `blood check`,
-62 Blood tests, shell service-manager/screen-context/planner-desktop/provider
-tests, a real 2026-model streaming ASR transcribe test, builds, packages, and
-publishes checksummed release tarballs.
+64 Blood tests, shell service-manager/screen-context/planner-desktop/capabilities/provider
+tests, a real 2026-model streaming ASR transcribe test, builds, verifies and
+bundles Hex 3.9.1 (`scripts/fetch-hex.sh`), packages, and publishes checksummed
+release tarballs.
 
 Local development:
 
@@ -587,6 +643,8 @@ blood test
 bash tests/service_managers_test.sh
 bash tests/screen_context_test.sh ./bin/kestrel
 bash tests/planner_desktop_test.sh ./bin/kestrel
+bash tests/capabilities_test.sh ./bin/kestrel
+bash scripts/fetch-hex.sh "$HOME/.local/lib/kestrel/hex"   # optional bundled Hex
 blood build kestrel.main -o bin/kestrel
 ```
 
@@ -595,8 +653,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.5.0
+git push origin v0.5.0
 ```
 
 ## Uninstall

@@ -122,12 +122,17 @@ fn add_skill(
 pub fn builtin_skills() -> Result<Vec<Skill>, str> {
     let skills: Vec<Skill> = Vec.with_capacity(56u64)
     add_skill(mut skills, "terminal", "open terminal", .Terminal)?
+    add_skill(mut skills, "terminal", "open the terminal", .Terminal)?
     add_skill(mut skills, "terminal", "terminal", .Terminal)?
     add_skill(mut skills, "browser", "open browser", .Browser)?
+    add_skill(mut skills, "browser", "open the browser", .Browser)?
     add_skill(mut skills, "browser", "browser", .Browser)?
     add_skill(mut skills, "files", "open files", .Files)?
+    add_skill(mut skills, "files", "open file manager", .Files)?
+    add_skill(mut skills, "files", "open the file manager", .Files)?
     add_skill(mut skills, "files", "file manager", .Files)?
     add_skill(mut skills, "lock", "lock screen", .Lock)?
+    add_skill(mut skills, "lock", "lock the screen", .Lock)?
     add_skill(mut skills, "lock", "lock", .Lock)?
     add_skill(mut skills, "media-play", "play music", .MediaPlayPause)?
     add_skill(mut skills, "media-play", "pause music", .MediaPlayPause)?
@@ -144,6 +149,7 @@ pub fn builtin_skills() -> Result<Vec<Skill>, str> {
     add_skill(mut skills, "mute", "mute", .VolumeMute)?
     add_skill(mut skills, "mute", "unmute", .VolumeMute)?
     add_skill(mut skills, "screenshot", "take screenshot", .Screenshot)?
+    add_skill(mut skills, "screenshot", "take a screenshot", .Screenshot)?
     add_skill(mut skills, "screenshot", "screenshot", .Screenshot)?
     add_skill(mut skills, "screen-context", "what is on my screen", .ScreenContext)?
     add_skill(mut skills, "screen-context", "what's on my screen", .ScreenContext)?

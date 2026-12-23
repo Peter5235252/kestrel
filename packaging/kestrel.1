@@ -1,4 +1,4 @@
-.TH KESTREL 1 "2026-12-23" "kestrel 0.4.1" "User Commands"
+.TH KESTREL 1 "2026-12-23" "kestrel 0.5.0" "User Commands"
 .SH NAME
 kestrel \- fast, local-first voice layer for Linux (X11 and Wayland)
 .SH SYNOPSIS
@@ -120,6 +120,25 @@ opencode, continue opencode, stop opencode, and never mind.
 .PP
 Natural templates: \fBfocus <window>\fR, \fBswitch to <window>\fR,
 \fBgo to <window>\fR, and \fBtype <text>\fR.
+.SH FOLDERS, APPS, CHAINS AND HEX
+Without any model provider:
+\fBopen folder downloads\fR / \fBopen the downloads folder\fR /
+\fBopen folder ~/Projects\fR opens a known, relative or absolute folder;
+\fBcreate folder notes\fR and \fBcreate folder notes in documents\fR create a
+single folder under home or an XDG place;
+\fBopen app firefox\fR / \fBopen firefox\fR / \fBlaunch spotify\fR launch an
+installed XDG desktop application by name (gtk-launch, gio launch, or Exec=).
+Deterministic commands can be chained with \fBand\fR, \fBthen\fR,
+\fBand then\fR, semicolon or comma, for example \fBopen terminal and take a
+screenshot\fR. A phrase is split only when every segment is a command, so
+\fBcreate folder research and development\fR keeps its full folder name.
+Listener skills wait for an ASR endpoint or the silence timeout before
+dispatching so a chain can finish arriving. The worker runs segments in order.
+.PP
+Kestrel releases bundle Hex 3.9.1 at \fBlib/hex\fR; install.sh places it at
+\fI~/.local/lib/kestrel/hex\fR, so \fBdictate\fR and \fBopen hex\fR need no
+separate Hex install. Set \fBKESTREL_HEX\fR to use an external binary. Hex is
+MIT-licensed; its license and third-party notices are installed alongside it.
 .SH CONFIGURATION
 Default file: \fI~/.config/kestrel/config.toml\fR.
 Keys: \fBasr_model_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBenergy_gate\fR,

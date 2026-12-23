@@ -25,7 +25,7 @@ Built-in skills
   "what is on my screen"         One screenshot + OCR + AT-SPI snapshot
   "next window" / "switch window"
   "previous window" / "close window"
-  "dictate" / "open hex"         Optional Hex integration
+  "dictate" / "open hex"         Bundled Hex 3.9.1 dictation (no separate install)
   "open opencode" / "continue opencode" / "stop opencode"
   "never mind" / "cancel"        Cancel the listening window
 
@@ -33,6 +33,30 @@ Natural requests
 ----------------
   "focus firefox" / "switch to firefox" / "go to files"
   "type hello world"             Inject text via wtype/xdotool/ydotool
+
+Folders, apps and chained commands
+----------------------------------
+  "open folder downloads"        Known folder (localized via xdg-user-dir)
+  "open folder ~/Projects"       Any ~ or absolute folder path
+  "open the downloads folder"    Also "open downloads" for common folders
+  "create folder notes"          Create under home
+  "create folder notes in documents"   Create under downloads/documents/desktop
+  "open app firefox"             Find a desktop entry by name and launch it
+  "open firefox" / "launch spotify"    Same, without saying "app"
+  "open file manager"            Built-in file manager shortcut
+  Chaining: "open terminal and take a screenshot"
+            "create folder notes in documents and open folder documents"
+  "and" inside a folder name is kept intact ("create folder research and development").
+  Skills and folder/app commands wait for the end of the utterance, so a chain
+  can finish arriving before anything runs.
+
+Hex dictation (bundled)
+-----------------------
+  Kestrel release tarballs include Hex 3.9.1 at lib/hex; install.sh places it at
+  ~/.local/lib/kestrel/hex. No separate Hex install is required.
+  Override with KESTREL_HEX=/path/to/hex. On first use Hex downloads its own
+  speech model and opens its normal UI/settings. Kestrel uses the bundled Hex
+  for "dictate", "open hex" and yield-to-Hex while recording.
 
 Wake detection and feedback
 ---------------------------

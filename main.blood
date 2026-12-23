@@ -198,21 +198,10 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
                 state.notice.update_transcript(transcript.clone(), now)
                 let command: str = command_from_transcript(cfg, transcript)
 
-                // Deterministic skills only fire when they lead the command;
-                // generic words buried in a sentence no longer hijack it.
-                if !command.is_empty() && find_leading_skill(skills.view_of(), command.clone()) is .Some(index) {
-                    let cooldown: u64 = cooldown_for_action(skills[index].action, cfg)
-                    logf("skill detected: ${skills[index].name} (${skills[index].phrase}) | transcript: ${transcript}")
-                    let _ = dispatch_async(command.clone())
-                    state.finish()
-                    asr.reset()
-                    gate.reset()
-                    capture.drain()
-                    transcript = ""
-                    debug_transcript = ""
-                    cooldown_until_ns = now + cooldown
-                    continue
-                }
+                // Wait for an endpoint (or the silence timeout) before
+                // dispatching. This lets a chained command ("open terminal and
+                // take a screenshot") finish arriving, and guarantees generic
+                // words buried in a sentence never hijack it.
                 if update.endpoint {
                     if command.is_empty() {
                         // Wake phrase alone reached an endpoint. Keep the window
@@ -270,20 +259,10 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
                                     logf("wake phrase detected | transcript: ${transcript}")
                                     play_cue("wake")
                                     let command: str = remainder.trim().clone()
-                                    // Wake and a deterministic skill in one breath:
-                                    // dispatch immediately if the skill leads.
-                                    if !command.is_empty() && find_leading_skill(skills.view_of(), command.clone()) is .Some(index) {
-                                        let cooldown: u64 = cooldown_for_action(skills[index].action, cfg)
-                                        logf("skill detected: ${skills[index].name} (${skills[index].phrase})")
-                                        let _ = dispatch_async(command.clone())
-                                        gate.reset()
-                                        asr.reset()
-                                        transcript = ""
-                                        debug_transcript = ""
-                                        capture.drain()
-                                        cooldown_until_ns = now + cooldown
-                                        continue
-                                    }
+                                    // If the wake phrase and command reached an
+                                    // endpoint together, dispatch the full
+                                    // transcript. Otherwise keep listening for the
+                                    // endpoint so chained commands can arrive.
                                     if update.endpoint {
                                         if !command.is_empty() {
                                             // Wake phrase plus command reached an
@@ -689,37 +668,116 @@ pub fn list_skills(cfg: Config) -> Result<(), str> needs { std.sys.Fs, std.sys.S
     .Ok(())
 }
 
-pub fn run_text(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi, std.sys.Fs } {
-    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
-    match find_leading_skill(skills.view_of(), cfg.run_text.clone()) {
+fn execute_single(cfg: Config, skills: [Skill], transcript: str) -> Result<HandleOutcome, str> needs { std.sys.Host } {
+    let text: str = transcript.trim().clone()
+    if text.is_empty() {
+        return .Ok(HandleOutcome { handled: false, message: "" })
+    }
+    match find_leading_skill(skills, text.clone()) {
         .Some(index) => {
             logf("skill: ${skills[index].name} (${skills[index].phrase})")
-            match execute_skill(skills.view_of(), index, cfg) {
-                .Ok(_) => .Ok(()),
+            match execute_skill(skills, index, cfg) {
+                .Ok(_) => {
+                    let action: SkillAction = skills[index].action
+                    let message: str = if action is .Screenshot || action is .ScreenContext {
+                        "".clone()
+                    } else {
+                        "Done: ${skills[index].phrase}"
+                    }
+                    .Ok(HandleOutcome { handled: true, message })
+                },
                 .Err(e) => .Err(e),
             }
         },
-        .None => match handle_unmatched(cfg, skills.view_of(), cfg.run_text.clone()) {
-            .Ok(outcome) => {
-                if outcome.handled {
-                    .Ok(())
-                } else {
-                    .Err("unknown skill phrase: \"${cfg.run_text}\". Try `kestrel --list-skills`.")
-                }
-            },
-            .Err(e) => .Err(e),
-        },
+        .None => handle_unmatched(cfg, skills, text),
     }
 }
 
-/// Runs one transcript in the detached action worker. The listener spawns this
-/// via `--execute`; all notifications here are off the audio loop.
+fn join_messages(messages: Vec<str>) -> str {
+    let out: str = ""
+    for message in messages.view_of() {
+        if message.trim().is_empty() { continue }
+        if !out.is_empty() { out.push("; ") }
+        out.push(message.trim())
+    }
+    out
+}
+
+pub fn run_text(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi, std.sys.Fs } {
+    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
+    let parts: Vec<str> = split_command_chain(skills.view_of(), cfg.run_text.clone())
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if i > 0u64 { std.time.sleep(std.time.millis(200)) }
+        let part: str = parts[i].clone()
+        match execute_single(cfg, skills.view_of(), part.clone()) {
+            .Ok(outcome) => {
+                if !outcome.handled {
+                    if parts.len() > 1u64 {
+                        return .Err("unknown command in chain: \"${part}\". Try `kestrel --list-skills`.")
+                    }
+                    return .Err("unknown skill phrase: \"${part}\". Try `kestrel --list-skills`.")
+                }
+            },
+            .Err(e) => return .Err(e),
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+/// Runs one transcript or a deterministic command chain in the detached action
+/// worker. The listener spawns this via `--execute`; all notifications here are
+/// off the audio loop.
 pub fn run_execute(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.sys.Fs } {
     let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
     let transcript: str = cfg.run_text.trim().clone()
     if transcript.is_empty() {
         return .Err("empty transcript")
     }
+    let parts: Vec<str> = split_command_chain(skills.view_of(), transcript.clone())
+    if parts.len() > 1u64 {
+        let count: u64 = parts.len()
+        send_summary("Kestrel", "Working on ${count} commands: ${transcript}")
+        let messages: Vec<str> = Vec.with_capacity(count)
+        let i: u64 = 0u64
+        while i < count {
+            if i > 0u64 { std.time.sleep(std.time.millis(200)) }
+            let part: str = parts[i].clone()
+            logf("worker chain ${i + 1u64}/${count}: ${part}")
+            match execute_single(cfg, skills.view_of(), part.clone()) {
+                .Ok(outcome) => {
+                    if outcome.handled {
+                        if !outcome.message.trim().is_empty() {
+                            messages.push(outcome.message.clone())
+                        }
+                    } else {
+                        let message: str = "I heard \"${part}\" but I don't have a skill for that. Configure a model provider or add a [[skills]] entry."
+                        logf("unmatched chain segment: ${part}")
+                        send_summary("Kestrel", message)
+                        play_cue("error")
+                        return .Err("no skill or planner handled: ${part}")
+                    }
+                },
+                .Err(e) => {
+                    logf("chain stopped at \"${part}\": ${e}")
+                    send_summary("Kestrel", "Stopped at \"${part}\": ${e}")
+                    play_cue("error")
+                    return .Err("${part}: ${e}")
+                },
+            }
+            i += 1u64
+        }
+        let summary: str = join_messages(messages)
+        if summary.is_empty() {
+            send_summary("Kestrel", "Done: ${transcript}")
+        } else {
+            send_summary("Kestrel", summary)
+        }
+        play_cue("done")
+        return .Ok(())
+    }
+
     match find_leading_skill(skills.view_of(), transcript.clone()) {
         .Some(index) => {
             let action: SkillAction = skills[index].action

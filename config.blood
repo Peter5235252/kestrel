@@ -1,7 +1,7 @@
 /// Command-line parsing and configuration for Kestrel.
 namespace kestrel
 
-pub const VERSION: str = "0.4.1"
+pub const VERSION: str = "0.5.0"
 
 pub const USAGE: str = r#"kestrel - fast, local-first voice layer for Linux
 
@@ -25,12 +25,22 @@ BUILT-IN SKILLS:
     open terminal, open browser, open files, lock screen
     play music / pause music, next track, previous track
     volume up, volume down, mute
-    take screenshot
+    take screenshot / take a screenshot
     what is on my screen / what's on my screen / look at screen / screen context
     next window / switch window, previous window, close window
     dictate, open hex
     open opencode, continue opencode, stop opencode
     never mind / cancel
+
+    Natural commands (no model required):
+      open folder downloads | open folder ~/Projects | open the downloads folder
+      create folder notes | create folder notes in documents
+      open app firefox | open firefox | launch spotify | open https://example.com
+      open file manager
+      Chains: "open terminal and take a screenshot",
+              "create folder notes in documents and open folder documents"
+      Hex 3.9.1 dictation is bundled with Kestrel; dictate works without a
+      separate Hex installation. KESTREL_HEX overrides the binary path.
 
 OPTIONS:
     --config <FILE>     Use this configuration file instead of the default

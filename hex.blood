@@ -6,7 +6,7 @@
 /// "dictate" and "open Hex" voice commands.
 namespace kestrel
 
-pub const HEX_INSTALL_HINT: str = "Hex was not found in PATH. Install Hex from https://github.com/anomalyco/hex"
+pub const HEX_INSTALL_HINT: str = "Hex was not found. Kestrel releases bundle Hex; reinstall Kestrel or set KESTREL_HEX=/path/to/hex"
 
 pub struct HexStatus {
     pub running: bool
@@ -77,12 +77,51 @@ fn exit_code(status: std.sys.Exit) -> i32 {
     }
 }
 
-fn hex_available() -> bool needs { std.sys.Env, std.sys.Fs } {
-    std.sys.which("hex", std.sys.WhichMode.AllowScripts) is .Some(_)
+/// Locates Hex: explicit KESTREL_HEX, PATH, the Kestrel-installed bundle at
+/// ~/.local/lib/kestrel/hex, or a release-tarball sibling lib/hex.
+pub fn hex_program() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("KESTREL_HEX") is .Some(value) {
+        let configured: str = value.trim()
+        if !configured.is_empty() && is_executable(configured.clone()) {
+            return .Some(configured.clone())
+        }
+    }
+    if std.sys.which("hex", std.sys.WhichMode.AllowScripts) is .Some(path) {
+        return .Some(path)
+    }
+    let installed: str = std.path.join(home_dir(), ".local/lib/kestrel/hex")
+    if is_executable(installed.clone()) { return .Some(installed) }
+    let exe: str = try {
+        std.sys.Process.self_path()?
+    } catch {
+        std.sys.IoError { .. } => "".clone(),
+    }
+    if !exe.is_empty() {
+        let parent: str = try {
+            std.path.parent(exe)?
+        } catch {
+            std.NotFound { .. } => "".clone(),
+        }
+        if !parent.is_empty() {
+            let sibling: str = std.path.join(parent.clone(), "lib/hex")
+            if is_executable(sibling.clone()) { return .Some(sibling) }
+            let next_to: str = std.path.join(parent.clone(), "hex")
+            if is_executable(next_to.clone()) { return .Some(next_to) }
+        }
+    }
+    .None
 }
 
-fn run_hex(args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Process } {
-    let cmd: std.sys.Command = std.sys.command("hex")
+fn hex_available() -> bool needs { std.sys.Host } {
+    hex_program() is .Some(_)
+}
+
+fn run_hex(args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Host } {
+    let program: str = match hex_program() {
+        .Some(path) => path,
+        .None => return .Err(HEX_INSTALL_HINT.clone()),
+    }
+    let cmd: std.sys.Command = std.sys.command(program)
     for arg in args.view_of() {
         std.sys.arg(mut cmd, arg)
     }

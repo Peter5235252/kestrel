@@ -137,9 +137,9 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
         .None => info_line("opencode", "not found (optional OpenCode skill pack)"),
     }
 
-    match std.sys.which("hex", std.sys.WhichMode.AllowScripts) {
-        .Some(path) => info_line("hex", path),
-        .None => info_line("hex", "not found (optional Hex dictation skill)"),
+    match hex_program() {
+        .Some(path) => info_line("hex", "${path} (dictation ready; bundled or external)"),
+        .None => warn_line("hex", "Hex not found; run install.sh or set KESTREL_HEX for dictation"),
     }
 
     match std.sys.which("notify-send", std.sys.WhichMode.AllowScripts) {

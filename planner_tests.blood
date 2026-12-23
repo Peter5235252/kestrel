@@ -79,3 +79,53 @@ test "invokes local planner command and returns stdout" {
         }
     }
 }
+
+test "parses folder, app and open-folder requests" {
+    let created: FolderRequest = match parse_create_folder_request("create folder notes in documents") {
+        .Some(r) => r,
+        .None => { assert false; FolderRequest { name: "", place: "" } },
+    }
+    assert created.name == "notes"
+    assert created.place == "documents"
+    let made: FolderRequest = match parse_create_folder_request("make a folder called research and development in documents") {
+        .Some(r) => r,
+        .None => { assert false; FolderRequest { name: "", place: "" } },
+    }
+    assert made.name == "research and development"
+    assert made.place == "documents"
+    let simple: FolderRequest = match parse_create_folder_request("create folder scratch") {
+        .Some(r) => r,
+        .None => { assert false; FolderRequest { name: "", place: "" } },
+    }
+    assert simple.name == "scratch"
+    assert simple.place == ""
+    assert parse_create_folder_request("open folder notes") is .None
+    assert parse_open_folder_request("open the downloads folder") is .Some("downloads")
+    assert parse_open_folder_request("open folder ~/Projects") is .Some("~/Projects")
+    assert parse_open_folder_request("open the folder notes") is .Some("notes")
+    assert parse_open_folder_request("open folder") is .Some("")
+    assert parse_open_folder_request("open firefox") is .None
+    assert parse_app_request("open app firefox") is .Some("firefox")
+    assert parse_app_request("launch spotify") is .Some("spotify")
+    assert parse_app_request("open folder notes") is .None
+}
+
+test "splits only real command chains" {
+    let skills: Vec<Skill> = match builtin_skills() {
+        .Ok(list) => list,
+        .Err(_) => { assert false; Vec.new<Skill>() },
+    }
+    let chain: Vec<str> = split_command_chain(skills.view_of(), "open terminal and take a screenshot")
+    assert chain.len() == 2u64
+    assert chain[0] == "open terminal"
+    assert chain[1] == "take a screenshot"
+    let folder_chain: Vec<str> = split_command_chain(skills.view_of(), "create folder notes in documents and open folder documents")
+    assert folder_chain.len() == 2u64
+    assert folder_chain[0] == "create folder notes in documents"
+    assert folder_chain[1] == "open folder documents"
+    let and_folder: Vec<str> = split_command_chain(skills.view_of(), "create folder research and development")
+    assert and_folder.len() == 1u64
+    assert and_folder[0] == "create folder research and development"
+    let single: Vec<str> = split_command_chain(skills.view_of(), "open terminal")
+    assert single.len() == 1u64
+}

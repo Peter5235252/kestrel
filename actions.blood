@@ -196,3 +196,446 @@ pub fn take_screen_context(copy_clipboard: bool) -> Result<ScreenContext, str> n
     }
     .Ok(context)
 }
+
+// ---- Folders, apps and desktop-entry launching -------------------------------------
+
+pub fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn file_exists_any(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn xdg_user_dir_key(kind: str) -> str {
+    let k: str = std.text.lower(kind.trim())
+    if k == "downloads" || k == "download" { "DOWNLOAD".clone() }
+    else if k == "documents" || k == "document" || k == "docs" || k == "doc" { "DOCUMENTS".clone() }
+    else if k == "desktop" { "DESKTOP".clone() }
+    else if k == "pictures" || k == "pictures" || k == "photos" || k == "images" { "PICTURES".clone() }
+    else if k == "music" || k == "songs" { "MUSIC".clone() }
+    else if k == "videos" || k == "video" || k == "movies" { "VIDEOS".clone() }
+    else if k == "public" || k == "public share" { "PUBLICSHARE".clone() }
+    else if k == "templates" || k == "template" { "TEMPLATES".clone() }
+    else if k == "home" || k == "home folder" { "HOME".clone() }
+    else { "".clone() }
+}
+
+fn xdg_user_dir_fallback(kind: str) -> str needs { std.sys.Env } {
+    let key: str = xdg_user_dir_key(kind)
+    let folder: str = if key == "DOWNLOAD" { "Downloads" }
+        else if key == "DOCUMENTS" { "Documents" }
+        else if key == "DESKTOP" { "Desktop" }
+        else if key == "PICTURES" { "Pictures" }
+        else if key == "MUSIC" { "Music" }
+        else if key == "VIDEOS" { "Videos" }
+        else if key == "PUBLICSHARE" { "Public" }
+        else if key == "TEMPLATES" { "Templates" }
+        else { "" }
+    if folder.is_empty() { home_dir() } else { std.path.join(home_dir(), folder) }
+}
+
+/// Resolves a common XDG folder name in the user's locale (for example
+/// "downloads" -> ~/Letöltések on a Hungarian desktop) via xdg-user-dir.
+pub fn user_dir(kind: str) -> str needs { std.sys.Host } {
+    let key: str = xdg_user_dir_key(kind)
+    if key.is_empty() || key == "HOME" { return home_dir() }
+    if std.sys.which("xdg-user-dir", std.sys.WhichMode.AllowScripts) is .Some(program) {
+        let cmd: std.sys.Command = std.sys.command(program)
+        std.sys.arg(mut cmd, key.clone())
+        std.sys.timeout(mut cmd, 1_000_000_000u64)
+        let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+            std.Result.Ok(std.sys.Process.run_status(cmd)?)
+        } catch {
+            e => std.Result.Err(e),
+        }
+        match run_res {
+            .Ok(output) => {
+                if exit_ok(output.status) {
+                    let value: str = output.stdout.trim()
+                    if !value.is_empty() && value != home_dir() {
+                        return value.clone()
+                    }
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    xdg_user_dir_fallback(kind)
+}
+
+fn generic_folder_candidates() -> Vec<str> needs { std.sys.Host } {
+    let bases: Vec<str> = Vec.with_capacity(4u64)
+    bases.push(home_dir())
+    bases.push(user_dir("documents"))
+    bases.push(user_dir("downloads"))
+    bases.push(user_dir("desktop"))
+    bases
+}
+
+fn list_dir_ci(base: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(base.clone())?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let wanted: str = normalize_words(name)
+    if wanted.is_empty() { return .None }
+    for entry in entries.view_of() {
+        if !(entry.kind is std.sys.FileKind.Dir) { continue }
+        if normalize_words(entry.name.clone()) == wanted {
+            return .Some(std.path.join(base.clone(), entry.name.clone()))
+        }
+    }
+    .None
+}
+
+/// Resolves a spoken folder: a known XDG folder, an absolute/~ path, or a
+/// directory found in home / Documents / Downloads / Desktop (case-insensitive).
+pub fn resolve_folder(target: str) -> Result<str, str> needs { std.sys.Host } {
+    let raw: str = target.trim()
+    if raw.is_empty() { return .Ok(home_dir()) }
+    let key: str = xdg_user_dir_key(raw)
+    if !key.is_empty() {
+        let path: str = if key == "HOME" { home_dir() } else { user_dir(raw.clone()) }
+        if dir_exists(path.clone()) { return .Ok(path) }
+        return .Err("folder not found: ${path}")
+    }
+    let expanded: str = if raw == "~" {
+        home_dir()
+    } else if raw.starts_with("~/") {
+        std.path.join(home_dir(), raw[2u64..raw.len()].clone())
+    } else {
+        raw.clone()
+    }
+    if expanded.starts_with("/") {
+        if dir_exists(expanded.clone()) { return .Ok(expanded) }
+        return .Err("folder not found: ${expanded}")
+    }
+    for base in generic_folder_candidates().view_of() {
+        let candidate: str = std.path.join(base.clone(), raw.clone())
+        if dir_exists(candidate.clone()) { return .Ok(candidate) }
+    }
+    for base in generic_folder_candidates().view_of() {
+        if list_dir_ci(base.clone(), raw.clone()) is .Some(found) {
+            return .Ok(found)
+        }
+    }
+    .Err("folder not found: ${raw} (try a known folder such as downloads or documents, or a path like ~/Projects)")
+}
+
+pub fn open_folder(target: str) -> Result<str, str> needs { std.sys.Host } {
+    let path: str = resolve_folder(target)?
+    let _ = launch_with_xdg(path.clone(), "folder")?
+    .Ok("Opened folder ${path}")
+}
+
+fn valid_folder_name(name: str) -> bool {
+    let value: str = name.trim()
+    if value.is_empty() || value == "." || value == ".." { return false }
+    if value.len() > 200u64 { return false }
+    if value.contains("/") || value.contains("\\") { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < 32u8 { return false }
+    }
+    true
+}
+
+/// Creates one folder under a known place (home/documents/downloads/desktop/...).
+pub fn create_folder(name: str, place: str) -> Result<str, str> needs { std.sys.Host } {
+    let folder: str = name.trim()
+    if !valid_folder_name(folder.clone()) {
+        return .Err("invalid folder name: \"${folder}\" (use a single folder name, without slashes)")
+    }
+    let base: str = if place.trim().is_empty() {
+        home_dir()
+    } else {
+        let key: str = xdg_user_dir_key(place.clone())
+        if !key.is_empty() {
+            if key == "HOME" { home_dir() } else { user_dir(place.clone()) }
+        } else {
+            resolve_folder(place.clone())?
+        }
+    }
+    ensure_dir_for(base.clone())
+    let target: str = std.path.join(base.clone(), folder.clone())
+    if dir_exists(target.clone()) {
+        return .Ok("Folder already exists: ${target}")
+    }
+    if file_exists_any(target.clone()) {
+        return .Err("a file with that name already exists: ${target}")
+    }
+    let created: Result<(), std.sys.IoError> = try {
+        let _ = std.sys.Fs.create_dir(target.clone())?
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    match created {
+        .Ok(()) => .Ok("Created folder ${target}"),
+        .Err(_) => .Err("could not create folder ${target} (check permissions)"),
+    }
+}
+
+pub struct DesktopApp {
+    pub name: str
+    pub desktop_id: str
+    pub path: str
+    pub exec_line: str
+    pub terminal: bool
+}
+
+struct DesktopFile {
+    path: str,
+    desktop_id: str,
+}
+
+fn desktop_dirs() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.with_capacity(6u64)
+    let data_home: str = match std.sys.Env.var("XDG_DATA_HOME") {
+        .Some(v) if !v.is_empty() => v,
+        _ => std.path.join(home_dir(), ".local/share"),
+    }
+    out.push(std.path.join(data_home, "applications"))
+    let data_dirs: str = match std.sys.Env.var("XDG_DATA_DIRS") {
+        .Some(v) if !v.is_empty() => v,
+        _ => "/usr/local/share:/usr/share".clone(),
+    }
+    for part in std.text.split(data_dirs, ":") {
+        let trimmed: str = part.trim()
+        if !trimmed.is_empty() {
+            out.push(std.path.join(trimmed.clone(), "applications"))
+        }
+    }
+    out.push(std.path.join(home_dir(), ".local/share/flatpak/exports/share/applications"))
+    out.push("/var/lib/flatpak/exports/share/applications".clone())
+    out
+}
+
+fn collect_desktop_files(dir: str, prefix: str, depth: u64, mut out: Vec<DesktopFile>) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir.clone())?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    for entry in entries.view_of() {
+        let name: str = entry.name.clone()
+        let path: str = std.path.join(dir.clone(), name.clone())
+        if entry.kind is std.sys.FileKind.Dir {
+            if depth < 2u64 {
+                let next_prefix: str = if prefix.is_empty() { name.clone() } else { "${prefix}-${name}" }
+                collect_desktop_files(path, next_prefix, depth + 1u64, mut out)
+            }
+        } else if entry.kind is std.sys.FileKind.File && name.ends_with(".desktop") {
+            let stem: str = name[0u64..name.len() - 8u64].clone()
+            let id: str = if prefix.is_empty() { stem } else { "${prefix}-${stem}" }
+            out.push(DesktopFile { path, desktop_id: id })
+        }
+    }
+}
+
+fn desktop_field(line: str) -> (str, str) {
+    let eq: i64 = -1i64
+    for i in 0..line.len() {
+        if line.byte(i) == '=' { eq = i.to_i64(); break }
+    }
+    if eq < 0 { return ("".clone(), "".clone()) }
+    let key: str = line[0u64..eq.to_u64()].trim()
+    let value: str = line[eq.to_u64() + 1u64..line.len()].trim()
+    (key.clone(), value.clone())
+}
+
+fn parse_desktop_file(file: DesktopFile) -> Option<DesktopApp> needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(file.path.clone())?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if text.len() > 200_000u64 { return .None }
+    let name: str = ""
+    let exec_line: str = ""
+    let no_display: bool = false
+    let hidden: bool = false
+    let terminal: bool = false
+    let in_entry: bool = false
+    for raw in std.text.lines(text).view_of() {
+        let line: str = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            in_entry = line == "[Desktop Entry]"
+            continue
+        }
+        if !in_entry { continue }
+        let (key, value) = desktop_field(line.clone())
+        if key == "Name" && !value.is_empty() { name = value }
+        else if key == "Exec" && !value.is_empty() { exec_line = value }
+        else if key == "NoDisplay" { no_display = std.text.eq_ignore_ascii_case(value, "true") }
+        else if key == "Hidden" { hidden = std.text.eq_ignore_ascii_case(value, "true") }
+        else if key == "Terminal" { terminal = std.text.eq_ignore_ascii_case(value, "true") }
+    }
+    if name.is_empty() || exec_line.is_empty() || no_display || hidden { return .None }
+    .Some(DesktopApp {
+        name,
+        desktop_id: file.desktop_id.clone(),
+        path: file.path.clone(),
+        exec_line,
+        terminal,
+    })
+}
+
+fn app_match_score(app: DesktopApp, query_norm: str) -> i64 {
+    if query_norm.is_empty() { return 0i64 }
+    let name_norm: str = normalize_words(app.name.clone())
+    let id_norm: str = normalize_words(app.desktop_id.clone())
+    if name_norm == query_norm { return 100i64 }
+    if id_norm == query_norm { return 95i64 }
+    if name_norm.starts_with(query_norm.clone()) { return 85i64 }
+    if id_norm.starts_with(query_norm.clone()) { return 80i64 }
+    if (" ${name_norm} ").contains(" ${query_norm} ") { return 70i64 }
+    if (" ${id_norm} ").contains(" ${query_norm} ") { return 65i64 }
+    if name_norm.contains(query_norm.clone()) { return 45i64 }
+    0i64
+}
+
+/// Finds an installed desktop application by spoken name (Name or desktop id).
+pub fn find_desktop_app(query: str) -> Option<DesktopApp> needs { std.sys.Host } {
+    let query_norm: str = normalize_words(query.trim())
+    if query_norm.is_empty() { return .None }
+    let files: Vec<DesktopFile> = Vec.with_capacity(64u64)
+    for dir in desktop_dirs().view_of() {
+        collect_desktop_files(dir.clone(), "", 0u64, mut files)
+    }
+    let best: i64 = 0i64
+    let best_app: Option<DesktopApp> = .None
+    let best_len: u64 = 999999u64
+    for file in files.view_of() {
+        let descriptor: DesktopFile = DesktopFile { path: file.path.clone(), desktop_id: file.desktop_id.clone() }
+        let app: DesktopApp = match parse_desktop_file(descriptor) {
+            .Some(a) => a,
+            .None => continue,
+        }
+        let score: i64 = app_match_score(app.clone(), query_norm.clone())
+        if score > best || (score == best && score > 0i64 && app.name.len() < best_len) {
+            best = score
+            best_len = app.name.len()
+            best_app = .Some(app)
+        }
+    }
+    best_app
+}
+
+fn command_tokenize(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(8u64)
+    let current: std.bytes.Bytes = std.bytes.Bytes.new()
+    let active: bool = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if quote != 0u8 {
+            if c == quote {
+                quote = 0u8
+            } else if c == '\\' && quote == '"' && i + 1u64 < line.len() {
+                i += 1u64
+                current.push_byte(line.byte(i))
+            } else {
+                current.push_byte(c)
+            }
+            active = true
+        } else if c == '"' || c == '\'' {
+            quote = c
+            active = true
+        } else if c == ' ' || c == '\t' {
+            if active {
+                let token: str = try { current.to_str()? } catch { std.Malformed { .. } => "" }
+                if !token.is_empty() { out.push(token) }
+                current.clear()
+                active = false
+            }
+        } else {
+            current.push_byte(c)
+            active = true
+        }
+        i += 1u64
+    }
+    if active {
+        let token: str = try { current.to_str()? } catch { std.Malformed { .. } => "" }
+        if !token.is_empty() { out.push(token) }
+    }
+    out
+}
+
+fn is_field_code(token: str) -> bool {
+    token == "%f" || token == "%F" || token == "%u" || token == "%U" ||
+    token == "%d" || token == "%D" || token == "%n" || token == "%N" ||
+    token == "%i" || token == "%c" || token == "%k"
+}
+
+fn launch_desktop_exec(app: DesktopApp) -> Result<(), str> needs { std.sys.Host } {
+    let tokens: Vec<str> = command_tokenize(app.exec_line.clone())
+    if tokens.len() == 0u64 { return .Err("desktop entry has no Exec command: ${app.name}") }
+    let program: str = tokens[0].clone()
+    let args: Vec<str> = Vec.with_capacity(tokens.len())
+    for i in 1..tokens.len() {
+        if !is_field_code(tokens[i].clone()) { args.push(tokens[i].clone()) }
+    }
+    if app.terminal {
+        let term: Terminal = detect_terminal(.None)?
+        let run: RunCommand = RunCommand { program, args }
+        let term_args: Vec<str> = terminal_args(term.def.kind, app.name.clone(), home_dir(), run)
+        match spawn_detached(term.program, term_args, home_dir()) {
+            .Ok(_) => .Ok(()),
+            .Err(e) => .Err("could not start ${app.name}: ${std.text.show(e)}"),
+        }
+    } else {
+        match spawn_detached(program, args, home_dir()) {
+            .Ok(_) => .Ok(()),
+            .Err(e) => .Err("could not start ${app.name}: ${std.text.show(e)}"),
+        }
+    }
+}
+
+/// Launches a desktop application via gtk-launch / gio launch, falling back to
+/// parsing the entry's Exec= line.
+pub fn launch_desktop_app(app: DesktopApp) -> Result<str, str> needs { std.sys.Host } {
+    if std.sys.which("gtk-launch", std.sys.WhichMode.AllowScripts) is .Some(program) {
+        let args: Vec<str> = Vec.with_capacity(1u64)
+        args.push(app.desktop_id.clone())
+        match spawn_detached(program, args.clone(), home_dir()) {
+            .Ok(_) => return .Ok(app.name.clone()),
+            .Err(_) => {},
+        }
+    }
+    if std.sys.which("gio", std.sys.WhichMode.AllowScripts) is .Some(program) {
+        let args: Vec<str> = Vec.with_capacity(2u64)
+        args.push("launch".clone())
+        args.push(app.path.clone())
+        match spawn_detached(program, args, home_dir()) {
+            .Ok(_) => return .Ok(app.name.clone()),
+            .Err(_) => {},
+        }
+    }
+    launch_desktop_exec(app.clone())?
+    .Ok(app.name.clone())
+}
+
+pub fn launch_app(query: str) -> Result<str, str> needs { std.sys.Host } {
+    let app: DesktopApp = match find_desktop_app(query.clone()) {
+        .Some(a) => a,
+        .None => return .Err("application not found: \"${query}\""),
+    }
+    .Ok(launch_desktop_app(app)?)
+}

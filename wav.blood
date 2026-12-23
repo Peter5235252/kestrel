@@ -139,10 +139,6 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
         if listening {
             if changed { listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS }
             let command: str = command_from_transcript(cfg, transcript)
-            if !command.is_empty() && find_leading_skill(skills, command.clone()) is .Some(index) {
-                print_line("detected: ${skills[index].name} (${skills[index].phrase})")
-                return .Ok(())
-            }
             if update.endpoint {
                 if command.is_empty() {
                     print_line("wake only; still listening")
@@ -150,8 +146,10 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
                     asr.reset()
                     listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
                 } else {
+                    if find_leading_skill(skills, command.clone()) is .Some(index) {
+                        print_line("detected: ${skills[index].name} (${skills[index].phrase})")
+                    }
                     print_line("transcript: ${command}")
-                    print_line("no skill detected")
                     return .Ok(())
                 }
             }
@@ -160,17 +158,15 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
             listening = true
             listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
             let command: str = remainder.trim()
-            if !command.is_empty() && find_leading_skill(skills, command.clone()) is .Some(index) {
-                print_line("detected: ${skills[index].name} (${skills[index].phrase})")
-                return .Ok(())
-            }
             if update.endpoint {
                 if command.is_empty() {
                     transcript = ""
                     asr.reset()
                 } else {
+                    if find_leading_skill(skills, command.clone()) is .Some(index) {
+                        print_line("detected: ${skills[index].name} (${skills[index].phrase})")
+                    }
                     print_line("transcript: ${command}")
-                    print_line("no skill detected")
                     return .Ok(())
                 }
             }
@@ -183,8 +179,10 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
         if listening && elapsed_ns >= listening_until_ns {
             let command: str = command_from_transcript(cfg, transcript)
             if !command.is_empty() {
+                if find_leading_skill(skills, command.clone()) is .Some(index) {
+                    print_line("detected: ${skills[index].name} (${skills[index].phrase})")
+                }
                 print_line("transcript: ${command}")
-                print_line("no skill detected")
             } else {
                 print_line("no command detected")
             }

@@ -81,6 +81,15 @@ fi
 if [ -d "${TMP_DIR}/lib" ]; then
     install -Dm755 "${TMP_DIR}"/lib/*.so* "${LIB_DIR}/"
 fi
+if [ -f "${TMP_DIR}/lib/hex" ]; then
+    install -Dm755 "${TMP_DIR}/lib/hex" "${LIB_DIR}/hex"
+fi
+if [ -f "${TMP_DIR}/HEX-LICENSE" ]; then
+    install -Dm644 "${TMP_DIR}/HEX-LICENSE" "${LIB_DIR}/HEX-LICENSE"
+fi
+if [ -f "${TMP_DIR}/HEX-THIRD-PARTY-NOTICES.md" ]; then
+    install -Dm644 "${TMP_DIR}/HEX-THIRD-PARTY-NOTICES.md" "${LIB_DIR}/HEX-THIRD-PARTY-NOTICES.md"
+fi
 if [ -f "${TMP_DIR}/kestrel.1" ]; then
     install -Dm644 "${TMP_DIR}/kestrel.1" "${MAN_DIR}/kestrel.1"
 fi
@@ -114,6 +123,9 @@ printf '  binary:  %s\n' "${BIN_DIR}/kestrel"
 printf '  help:    %s\n' "${BIN_DIR}/kestrel-help"
 printf '  man:     %s\n' "${MAN_DIR}/kestrel.1"
 printf '  libs:    %s\n' "${LIB_DIR}"
+if [ -x "${LIB_DIR}/hex" ]; then
+    printf '  hex:     %s (bundled dictation)\n' "${LIB_DIR}/hex"
+fi
 printf '  asr:     %s\n' "${MODEL_DIR}"
 printf '  service: %s\n' "$(service_manager_label "${INSTALLED_MANAGER}")"
 printf '\nService control:\n'
