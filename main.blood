@@ -125,11 +125,16 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
                         if !handle_unmatched(cfg, skills.view_of(), command.clone()) {
                             logf("no skill or planner handled: ${command}")
                         }
+                        state.finish()
+                        asr.reset()
+                        transcript = ""
+                        continue
                     }
-                    state.finish()
+                    // The wake phrase alone reached an ASR endpoint. Keep the
+                    // five-second window open and listen for a separate command.
+                    logf("wake only; still listening for a command")
                     asr.reset()
                     transcript = ""
-                    continue
                 }
             } else {
                 let (action, samples): (GateAction, Vec<f32>) = gate.filter(chunk)
