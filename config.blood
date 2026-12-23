@@ -1,7 +1,7 @@
 /// Command-line parsing and configuration for Kestrel.
 namespace kestrel
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 
 pub const USAGE: str = r#"kestrel - fast, local-first voice layer for Linux
 

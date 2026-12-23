@@ -93,6 +93,13 @@ fn try_capture_tool(tool: str, args: [str], output: str) needs { std.sys.Host } 
         e => std.Result.Err(e),
     }
     let _ = run_res
+    // Some screenshot helpers (notably spectacle under KDE Wayland) finish
+    // writing the file shortly after the process exits.
+    let waited_ns: u64 = 0u64
+    while waited_ns < 2_000_000_000u64 && !file_ready(output) {
+        std.time.sleep(std.time.millis(50))
+        waited_ns += 50_000_000u64
+    }
 }
 
 /// Captures one screenshot to `output` on demand, trying Wayland then X11 tools.

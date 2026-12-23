@@ -15,7 +15,7 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.2.0
+## What works in 0.2.1
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
@@ -102,6 +102,25 @@ curl -fsSL .../install.sh | KESTREL_SERVICE_MANAGER=openrc bash
 ```
 
 Non-systemd service logs go to `~/.local/state/kestrel/kestrel.log`.
+
+### CachyOS / Arch notes
+
+Kestrel is tested on CachyOS (systemd + KDE Wayland). The core installer and
+systemd user service work as-is. Optional desktop tools are not installed by
+default; install the ones you need from the repositories/AUR, for example:
+
+```bash
+# OCR, screenshot, notifications, accessibility, media (Arch/CachyOS repos)
+sudo pacman -S tesseract spectacle libnotify at-spi2-core playerctl
+# X11/XWayland and Wayland window/input helpers (availability depends on repos/AUR)
+sudo pacman -S wmctrl xdotool
+# Wayland helpers if packaged/AUR: wtype, ydotool, kdotool
+```
+
+`kestrel doctor` lists exactly which adapters are available on the current
+session and warns about missing optional tools. On KDE Wayland, `spectacle` is
+used for screenshots; `kdotool` (or `ydotool`/`wtype`) enables window focus and
+text injection.
 
 ### Service managers
 
@@ -424,8 +443,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 ## Uninstall
