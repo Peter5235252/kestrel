@@ -107,13 +107,20 @@ test "wake matching tolerates small ASR spelling errors and aliases" {
     assert wake_remainder("hey, kestral, open terminal", "Hey Kestrel") is .Some("open terminal")
     assert wake_remainder("hey kestrels", "Hey Kestrel") is .Some("")
     assert wake_remainder("Hey Kestrel", "Hey Kestrel") is .Some("")
+    // Real 0.4.0 field log: the ASR heard "He castru" / "Hey Cas" for "Hey Kestrel".
+    assert wake_remainder("He castru open terminal", "Hey Kestrel") is .Some("open terminal")
+    assert wake_remainder("Hey Castro open terminal", "Hey Kestrel") is .Some("open terminal")
+    assert wake_remainder("he castrel", "Hey Kestrel") is .Some("")
+    assert wake_remainder("hey cas", "Hey Kestrel") is .Some("")
+    assert wake_remainder("hey cassie", "Hey Kestrel") is .Some("")
+    assert wake_remainder("hey can you open terminal", "Hey Kestrel") is .None
     assert wake_remainder("hello there", "Hey Kestrel") is .None
     assert wake_remainder_any("Kestrel open browser", "Hey Kestrel", "Kestrel") is .Some("open browser")
     assert wake_remainder_any("hey castrel open browser", "Hey Kestrel", "Kestrel, Castrel") is .Some("open browser")
     assert text_contains_wake("so hey kestrel what time is it", "Hey Kestrel", "Kestrel")
     let aliases: Vec<str> = wake_phrases("Hey Kestrel", "Kestrel, hey kestrel, , ")
     assert aliases.len() == 2u64
-    assert wake_hotword_text("Hey Kestrel", "Kestrel, castrel") == "HEY KESTREL\nKESTREL\nCASTREL\n"
+    assert wake_hotword_text("Hey Kestrel", "Kestrel, castrel") == "hey kestrel\nkestrel\ncastrel\n"
 }
 
 test "only leading skill phrases are deterministic commands" {

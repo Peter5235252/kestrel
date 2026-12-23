@@ -15,7 +15,7 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.4.0
+## What works in 0.4.1
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
@@ -24,7 +24,10 @@ Successor to the archived
   plus comma-separated `wake_aliases` (default `Kestrel`). The wake phrases are
   hotword-biased in sherpa-onnx (`modified_beam_search` with `bpe.model`
   exported automatically to `bpe.vocab`) and matched with tolerance for small
-  ASR spelling mistakes. An adaptive RMS gate tracks the room-noise floor, so
+  ASR spelling mistakes plus a consonant-skeleton fallback for real-world
+  mishearings such as “He castru” / “Hey Castro” / “Hey Cas”. Hotwords are
+  intentionally lowercase because the X-ASR `bpe.vocab` has no uppercase
+  word-start pieces (`▁K` is missing; `▁k` exists). An adaptive RMS gate tracks the room-noise floor, so
   steady background noise stops triggering Chinese/English ASR hallucinations.
   Wake and command can be spoken in one breath.
 - **41 built-in skill phrases** for common Linux actions: terminal, browser,
@@ -592,8 +595,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
 ```
 
 ## Uninstall

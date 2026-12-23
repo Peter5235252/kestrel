@@ -395,12 +395,62 @@ fn edit_distance_at_most(a: str, b: str, limit: u64) -> u64 {
     prev[m]
 }
 
+/// Rough English consonant skeleton used only for wake-word tokens. It folds
+/// common ASR confusions such as "Kestrel" -> "Castro"/"Castru"/"Castrel":
+/// both become K-S-T-R(-L), while vowels and doubled consonants are ignored.
+fn phonetic_skeleton(word: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let previous: u8 = 0u8
+    for i in 0..word.len() {
+        let raw: u8 = word.byte(i)
+        let c: u8 = if raw >= 'A' && raw <= 'Z' { raw + 32u8 } else { raw }
+        let mapped: u8 = if c == 'c' || c == 'k' || c == 'q' {
+            'k'
+        } else if c == 's' || c == 'z' || c == 'x' {
+            's'
+        } else if c == 'f' || c == 'v' || c == 'p' || c == 'b' {
+            'p'
+        } else if c == 'd' || c == 't' {
+            't'
+        } else if c == 'g' || c == 'j' {
+            'k'
+        } else if c == 'm' || c == 'n' {
+            'n'
+        } else if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' || c == 'h' || c == 'w' {
+            0u8
+        } else if c == 'r' || c == 'l' {
+            c
+        } else {
+            0u8
+        }
+        if mapped != 0u8 && mapped != previous {
+            out.push_byte(mapped)
+            previous = mapped
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
 fn token_matches_wake(heard: str, expected: str) -> bool {
     if heard == expected { return true }
-    if expected.len() < 5u64 { return false }
+    if expected.len() < 2u64 { return false }
     let max_dist: u64 = if expected.len() >= 8u64 { 2u64 } else { 1u64 }
-    let distance: u64 = edit_distance_at_most(heard, expected, max_dist)
-    distance <= max_dist
+    if edit_distance_at_most(heard, expected, max_dist) <= max_dist {
+        return true
+    }
+    // The distinctive token in a wake phrase may be a different-looking word
+    // acoustically ("Castru", "Castro", "Castrel"). Compare consonant skeletons
+    // once the expected token is long enough to be distinctive.
+    if expected.len() < 5u64 { return false }
+    let expected_skel: str = phonetic_skeleton(expected)
+    let heard_skel: str = phonetic_skeleton(heard)
+    if expected_skel.len() < 4u64 || heard_skel.len() < 2u64 { return false }
+    // A partial ASR result such as "Hey Cas" or "Hey Cast" is enough: the
+    // distinctive consonant skeleton is a prefix of Kestrel's K-S-T-R-L.
+    // Waiting for the full word just adds latency and risks a missed endpoint.
+    if heard.len() >= 3u64 && expected_skel.starts_with(heard_skel) { return true }
+    let skeleton_dist: u64 = if expected_skel.len() >= 8u64 { 2u64 } else { 1u64 }
+    edit_distance_at_most(heard_skel, expected_skel, skeleton_dist) <= skeleton_dist
 }
 
 fn wake_window_matches(tokens: [str], start: u64, expected: [str]) -> bool {
@@ -482,24 +532,18 @@ pub fn wake_remainder_any(text: str, primary: str, aliases: str) -> Option<str> 
     .None
 }
 
-fn ascii_upper(text: str) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    for i in 0..text.len() {
-        let c: u8 = text.byte(i)
-        if c >= 'a' && c <= 'z' { out.push_byte(c - 32u8) } else { out.push_byte(c) }
-    }
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
-}
-
 /// Plain-text hotword list (one phrase per line) for sherpa-onnx contextual
 /// biasing. Includes the primary wake phrase and every configured alias.
+/// Lowercase matters: the X-ASR bpe.vocab has no uppercase word-start pieces
+/// ("▁K" is missing, "▁k" exists), so "KESTREL" silently encodes to <unk> and
+/// never biases anything. Lowercase "hey kestrel" tokenizes into valid pieces.
 pub fn wake_hotword_text(primary: str, aliases: str) -> str {
     let out: str = ""
     for phrase in wake_phrases(primary, aliases).view_of() {
-        let trimmed: str = phrase.trim()
+        let trimmed: str = std.text.lower(phrase.trim())
         if trimmed.is_empty() { continue }
         if !out.is_empty() { out.push("\n") }
-        out.push(ascii_upper(trimmed.clone()))
+        out.push(trimmed)
     }
     if !out.is_empty() { out.push("\n") }
     out
