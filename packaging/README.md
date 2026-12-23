@@ -15,6 +15,6 @@ system service files.
 | SysVinit | `sysvinit/kestrel` | `/etc/init.d/kestrel` |
 | XDG autostart | `autostart/kestrel.desktop` | `/etc/xdg/autostart/kestrel.desktop` |
 
-Adjust `--model-dir` or put the model in the default XDG data path (or set
-`model_dir` in the user's config file). The wake-word model and the
-`sherpa-onnx`/`onnxruntime` libraries are not bundled by these templates.
+Adjust `--asr-model-dir` or put the streaming model in the default XDG data path
+(or set `asr_model_dir` in the user's config file). The 2026 streaming ASR model
+and the `sherpa-onnx`/`onnxruntime` libraries are not bundled by these templates.

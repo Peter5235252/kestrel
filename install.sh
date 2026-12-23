@@ -2,14 +2,14 @@
 set -euo pipefail
 
 REPO="${KESTREL_REPO:-Peter5235252/kestrel}"
-MODEL_NAME="sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
-MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/${MODEL_NAME}.tar.bz2"
-MODEL_SHA256="f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+MODEL_NAME="sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"
+MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${MODEL_NAME}.tar.bz2"
+MODEL_SHA256="fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74"
 
 BIN_DIR="${HOME}/.local/bin"
 LIB_DIR="${HOME}/.local/lib/kestrel"
 DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
-MODEL_ROOT="${DATA_HOME}/kestrel/models"
+MODEL_ROOT="${DATA_HOME}/kestrel/asr-models"
 MODEL_DIR="${MODEL_ROOT}/${MODEL_NAME}"
 MAN_DIR="${DATA_HOME}/man/man1"
 
@@ -86,12 +86,12 @@ if [ -f "${TMP_DIR}/kestrel.1" ]; then
 fi
 
 if [ ! -f "${MODEL_DIR}/tokens.txt" ]; then
-    printf 'Downloading the offline wake-word model...\n'
+    printf 'Downloading the 2026 streaming ASR model...\n'
     curl -fsSL "$MODEL_URL" -o "${TMP_DIR}/model.tar.bz2"
     verify_sha256 "$MODEL_SHA256" "${TMP_DIR}/model.tar.bz2"
     tar -xjf "${TMP_DIR}/model.tar.bz2" -C "$MODEL_ROOT"
 else
-    printf 'Wake-word model already present.\n'
+    printf 'Streaming ASR model already present.\n'
 fi
 
 if [ ! -f "${TMP_DIR}/service-managers.sh" ]; then
@@ -114,7 +114,7 @@ printf '  binary:  %s\n' "${BIN_DIR}/kestrel"
 printf '  help:    %s\n' "${BIN_DIR}/kestrel-help"
 printf '  man:     %s\n' "${MAN_DIR}/kestrel.1"
 printf '  libs:    %s\n' "${LIB_DIR}"
-printf '  model:   %s\n' "${MODEL_DIR}"
+printf '  asr:     %s\n' "${MODEL_DIR}"
 printf '  service: %s\n' "$(service_manager_label "${INSTALLED_MANAGER}")"
 printf '\nService control:\n'
 service_control_hint "${INSTALLED_MANAGER}"

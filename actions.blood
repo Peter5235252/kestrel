@@ -29,7 +29,7 @@ fn tool_result(program: str, args: [str], timeout_ns: u64) -> Result<std.sys.Out
     }
 }
 
-fn run_tool(program: str, args: [str], label: str) -> Result<(), str> needs { std.sys.Host } {
+pub fn run_tool(program: str, args: [str], label: str) -> Result<(), str> needs { std.sys.Host } {
     let output: std.sys.Output = tool_result(program, args, 5_000_000_000u64)?
     if exit_ok(output.status) {
         return .Ok(())

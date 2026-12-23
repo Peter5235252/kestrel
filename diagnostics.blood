@@ -31,34 +31,14 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
         ok_line("config", cfg.config_path)
     }
 
-    let model_dir_exists: bool = try {
-        let st: std.sys.Stat = std.sys.Fs.stat(cfg.model_dir)?
-        st.kind is std.sys.FileKind.Dir
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !model_dir_exists {
-        fail_line("model", "directory not found: ${cfg.model_dir}")
+    if cfg.asr_model_dir.is_empty() {
+        fail_line("asr", "asr_model_dir is empty")
         failures += 1u64
+    } else if asr_model_available(cfg.asr_model_dir) {
+        ok_line("asr", "${cfg.asr_model_dir} (streaming 2026 model)")
     } else {
-        let model_files: [str; 4] = [ENCODER_FILE, DECODER_FILE, JOINER_FILE, TOKENS_FILE]
-        let model_ok: bool = true
-        let missing: str = ""
-        for name in model_files {
-            match model_file(cfg.model_dir, name) {
-                .Ok(_) => {},
-                .Err(_) => {
-                    model_ok = false
-                    if missing.is_empty() { missing = name.clone() }
-                },
-            }
-        }
-        if model_ok {
-            ok_line("model", cfg.model_dir)
-        } else {
-            fail_line("model", "missing ${missing} in ${cfg.model_dir}; run install.sh")
-            failures += 1u64
-        }
+        fail_line("asr", "streaming ASR model not found in ${cfg.asr_model_dir}; run install.sh")
+        failures += 1u64
     }
 
     match list_devices() {
@@ -87,7 +67,44 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
         },
     }
 
-    match load_skills(cfg.model_dir, cfg.config_path.clone()) {
+    let wayland_display: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? "-"
+    let x_display: str = std.sys.Env.var("DISPLAY") ?? "-"
+    info_line("session", "${session_type()} (WAYLAND_DISPLAY=${wayland_display} DISPLAY=${x_display})")
+
+    let window_tools: bool = std.sys.which("swaymsg", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+        std.sys.which("hyprctl", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+        std.sys.which("kdotool", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+        std.sys.which("wmctrl", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+        std.sys.which("xdotool", std.sys.WhichMode.AllowScripts) is .Some(_)
+    if window_tools {
+        info_line("windows", "window manager adapter available")
+    } else {
+        warn_line("windows", "no window adapter found (swaymsg/hyprctl/kdotool or wmctrl/xdotool)")
+    }
+
+    if std.sys.which("wtype", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+       std.sys.which("xdotool", std.sys.WhichMode.AllowScripts) is .Some(_) ||
+       std.sys.which("ydotool", std.sys.WhichMode.AllowScripts) is .Some(_) {
+        info_line("input", "text injection adapter available")
+    } else {
+        warn_line("input", "no text injection tool found (wtype for Wayland, xdotool/ydotool)")
+    }
+
+    if accessibility_available() {
+        info_line("accessibility", "AT-SPI bus available")
+    } else {
+        warn_line("accessibility", "AT-SPI bus unavailable (install/enable at-spi2-core for accessibility context)")
+    }
+
+    if cfg.planner_command.trim().is_empty() {
+        info_line("planner", "not configured")
+    } else if cfg.planner_screen_context {
+        info_line("planner", "${cfg.planner_command} (on-demand screen + accessibility context)")
+    } else {
+        info_line("planner", cfg.planner_command)
+    }
+
+    match load_skills(cfg.config_path.clone()) {
         .Ok(skills) => ok_line("skills", "${skills.len()} phrase(s) ready (wake phrase: \"${cfg.wake_phrase}\")"),
         .Err(e) => {
             fail_line("skills", e)

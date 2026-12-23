@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch and verify the native C dependencies used by the Blood build:
 #   vendor/miniaudio.h                      microphone capture (miniaudio 0.11.26)
-#   vendor/sherpa-onnx/include/c-api.h      keyword spotter C API
+#   vendor/sherpa-onnx/include/c-api.h      streaming ASR C API
 #   vendor/sherpa-onnx/lib/*.so             sherpa-onnx + onnxruntime shared libraries
 #
 # Every download and extracted file is checked against a pinned SHA-256.
@@ -10,17 +10,17 @@ set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 VENDOR="${ROOT}/vendor"
 MINIAUDIO_TAG="${MINIAUDIO_TAG:-0.11.26}"
-SHERPA_VERSION="${SHERPA_VERSION:-1.12.23}"
+SHERPA_VERSION="${SHERPA_VERSION:-2.0.4}"
 SHERPA_DIR="${VENDOR}/sherpa-onnx"
 
 if [ "${MINIAUDIO_TAG}" = "0.11.26" ]; then
     MINIAUDIO_SHA256="${MINIAUDIO_SHA256:-6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e}"
 fi
-if [ "${SHERPA_VERSION}" = "1.12.23" ]; then
-    SHERPA_ARCHIVE_SHA256="${SHERPA_ARCHIVE_SHA256:-db01ace06659c1adb6706c8bf26d2e51d2af20b87a560d1368458bfdbe3989a9}"
-    SHERPA_CAPI_SHA256="${SHERPA_CAPI_SHA256:-e89d4b3c3b1c580bccea132654b077aca939d5301f6fefb7c003eaa47dba618e}"
-    SHERPA_CAPI_LIB_SHA256="${SHERPA_CAPI_LIB_SHA256:-6dfe3d20091eca47c68d936ba6e251c3d48e30765dfe60dc1d93b76193064cd0}"
-    SHERPA_ONNXRUNTIME_SHA256="${SHERPA_ONNXRUNTIME_SHA256:-7a6019216c8b6194101291ab8cd1ad9803f087306b10f6f0ef384c52fe879138}"
+if [ "${SHERPA_VERSION}" = "2.0.4" ]; then
+    SHERPA_ARCHIVE_SHA256="${SHERPA_ARCHIVE_SHA256:-aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242}"
+    SHERPA_CAPI_SHA256="${SHERPA_CAPI_SHA256:-584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b}"
+    SHERPA_CAPI_LIB_SHA256="${SHERPA_CAPI_LIB_SHA256:-601cc50a4d8c53db858e150dd2377b64a2be9016ce805b8acbfc54e1d47134e7}"
+    SHERPA_ONNXRUNTIME_SHA256="${SHERPA_ONNXRUNTIME_SHA256:-4b3607aebd1784b26b6f9b20e4bd974c7ab8287043e4d095cb7d2cb40b5e566e}"
 fi
 
 need_hash() {
@@ -66,7 +66,7 @@ if [ ! -s "${SHERPA_HEADER}" ] || [ ! -s "${SHERPA_CAPI}" ] || [ ! -s "${SHERPA_
     printf 'Fetching sherpa-onnx %s...\n' "${SHERPA_VERSION}"
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "${TMP_DIR}"' EXIT
-    ARCHIVE_NAME="sherpa-onnx-v${SHERPA_VERSION}-linux-x64-shared"
+    ARCHIVE_NAME="sherpa-onnx-v${SHERPA_VERSION}-linux-x64-shared-lib"
     curl -fsSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}/${ARCHIVE_NAME}.tar.bz2" \
         -o "${TMP_DIR}/sherpa.tar.bz2"
     verify_sha256 "${SHERPA_ARCHIVE_SHA256}" "${TMP_DIR}/sherpa.tar.bz2"

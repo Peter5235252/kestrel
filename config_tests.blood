@@ -16,7 +16,6 @@ test "parses defaults" {
         let cmd: ParsedCommand = parse_ok(["--no-config"])
         assert cmd.kind is .Run
         let cfg: Config = cmd.config
-        assert cfg.threshold == 0.15f32
         assert cfg.energy_gate == 0.003f32
         assert cfg.cooldown_ns == 3_000_000_000u64
         assert cfg.device is .None
@@ -25,6 +24,9 @@ test "parses defaults" {
         assert !cfg.dry_run
         assert cfg.wake_phrase == "Hey Kestrel"
         assert cfg.run_text == ""
+        assert cfg.planner_command == ""
+        assert !cfg.planner_screen_context
+        assert !cfg.planner_allow_shell
     }
 }
 
@@ -34,7 +36,6 @@ test "parses overrides" {
             "--no-config",
             "--device", "USB Mic",
             "--terminal", "alacritty",
-            "--threshold", "0.25",
             "--energy-gate", "0.01",
             "--cooldown", "2.5",
             "--dry-run",
@@ -42,7 +43,6 @@ test "parses overrides" {
         let cfg: Config = cmd.config
         assert cfg.device is .Some("USB Mic")
         assert cfg.terminal is .Some("alacritty")
-        assert cfg.threshold == 0.25f32
         assert cfg.energy_gate == 0.01f32
         assert cfg.cooldown_ns == 2_500_000_000u64
         assert cfg.dry_run
@@ -68,10 +68,11 @@ test "parses help version and list devices" {
 
 test "rejects invalid values" {
     provide { std.sys.Host } {
-        assert parse_args(["--no-config", "--threshold", "2"]).is_err()
         assert parse_args(["--no-config", "--energy-gate", "-1"]).is_err()
         assert parse_args(["--no-config", "--cooldown", "-1"]).is_err()
         assert parse_args(["--no-config", "--device"]).is_err()
+        assert parse_args(["--no-config", "--asr-model-dir"]).is_err()
+        assert parse_args(["--no-config", "transcribe"]).is_err()
         assert parse_args(["--no-config", "--terminal"]).is_err()
         assert parse_args(["--no-config", "--nope"]).is_err()
         assert parse_args(["--config", "/tmp/opencode/does-not-exist-kestrel.toml"]).is_err()
@@ -83,7 +84,7 @@ test "rejects invalid values" {
 test "config text applies keys and overrides CLI" {
     provide { std.sys.Host } {
         let cfg: Config = default_config()
-        let text: str = "# comment\nmodel_dir = \"/models/kws\"\ndevice = \"USB\"\nterminal = \"auto\"\nthreshold = 0.22\nenergy_gate = 0.0045\ncooldown = 2.5\nwake_phrase = \"Hey Kestrel\"\nyield_to_hex = false\ndry_run = true\n"
+        let text: str = "# comment\nasr_model_dir = \"/models/asr\"\ndevice = \"USB\"\nterminal = \"auto\"\nenergy_gate = 0.0045\ncooldown = 2.5\nwake_phrase = \"Hey Kestrel\"\nyield_to_hex = false\ndry_run = true\n"
         match apply_config_text(mut cfg, text) {
             .Ok(()) => {},
             .Err(e) => {
@@ -91,10 +92,9 @@ test "config text applies keys and overrides CLI" {
                 assert false
             },
         }
-        assert cfg.model_dir == "/models/kws"
+        assert cfg.asr_model_dir == "/models/asr"
         assert cfg.device is .Some("USB")
         assert cfg.terminal is .None
-        assert cfg.threshold == 0.22f32
         assert cfg.energy_gate == 0.0045f32
         assert cfg.cooldown_ns == 2_500_000_000u64
         assert !cfg.yield_to_hex
@@ -113,7 +113,6 @@ test "config string parsing supports quotes comments and escapes" {
 test "config text rejects unknown keys and malformed lines" {
     provide { std.sys.Host } {
         let cfg: Config = default_config()
-        assert apply_config_text(mut cfg, "threshold = 2.0").is_err()
         assert apply_config_text(mut cfg, "nope = 1").is_err()
         assert apply_config_text(mut cfg, "not a key value pair").is_err()
         assert apply_config_text(mut cfg, "[section]").is_err()
@@ -140,6 +139,13 @@ test "parses subcommands and control flags anywhere" {
         assert run_cmd.config.run_text == "open terminal"
         assert run_cmd.config.dry_run
         assert parse_args(["--no-config", "run"]).is_err()
+        let tr: ParsedCommand = parse_ok(["--no-config", "transcribe", "sample.wav"])
+        assert tr.kind is .Transcribe
+        assert tr.config.run_text == "sample.wav"
+        let planned: ParsedCommand = parse_ok(["--no-config", "--planner-command", "my-planner", "--planner-screen-context", "--planner-allow-shell", "run", "do it"])
+        assert planned.config.planner_command == "my-planner"
+        assert planned.config.planner_screen_context
+        assert planned.config.planner_allow_shell
     }
 }
 
@@ -148,11 +154,10 @@ test "config file is loaded and CLI wins" {
         let dir: str = "/tmp/opencode"
         try { std.sys.Fs.create_dir(dir)? } catch { std.sys.IoError { .. } => () }
         let path: str = "${dir}/kestrel-config-test-${std.sys.Process.pid()}.toml"
-        let text: str = "threshold = 0.30\ndevice = \"Config Mic\"\ncooldown = 7\n"
+        let text: str = "cooldown = 7\ndevice = \"Config Mic\"\n"
         std.sys.write_text(path, text) catch { std.sys.IoError { .. } => assert false }
-        let cmd: ParsedCommand = parse_ok(["--config", path.clone(), "--threshold", "0.10", "doctor"])
+        let cmd: ParsedCommand = parse_ok(["--config", path.clone(), "doctor"])
         assert cmd.kind is .Doctor
-        assert cmd.config.threshold == 0.10f32
         assert cmd.config.device is .Some("Config Mic")
         assert cmd.config.cooldown_ns == 7_000_000_000u64
         assert cmd.config.config_path == path
@@ -163,7 +168,7 @@ test "config file is loaded and CLI wins" {
 test "config text ignores skills sections for top-level parsing" {
     provide { std.sys.Host } {
         let cfg: Config = default_config()
-        let text: str = "threshold = 0.25\n\n[[skills]]\nname = \"notes\"\nphrase = \"my notes\"\ncommand = \"echo hi\"\nneeds_screen = true\n"
+        let text: str = "energy_gate = 0.004\n\n[[skills]]\nname = \"notes\"\nphrase = \"my notes\"\ncommand = \"echo hi\"\nneeds_screen = true\n"
         match apply_config_text(mut cfg, text) {
             .Ok(()) => {},
             .Err(e) => {
@@ -171,6 +176,5 @@ test "config text ignores skills sections for top-level parsing" {
                 assert false
             },
         }
-        assert cfg.threshold == 0.25f32
     }
 }

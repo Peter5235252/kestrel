@@ -1,7 +1,7 @@
 /// Command-line parsing and configuration for Kestrel.
 namespace kestrel
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 pub const USAGE: str = r#"kestrel - fast, local-first voice layer for Linux
 
@@ -11,12 +11,15 @@ USAGE:
     kestrel calibrate [--seconds N] [OPTIONS]
     kestrel skills
     kestrel screen-context
+    kestrel transcribe <wav-file>
     kestrel run "<phrase>" [--dry-run] [OPTIONS]
     kestrel status | pause | resume
 
 TRIGGER:
-    Say "Hey Kestrel", then a skill phrase within 5 seconds. Commands can be
-    changed in the config file, with built-in fast actions plus custom skills.
+    Say "Hey Kestrel", then a skill phrase or natural request within 5 seconds.
+    Speech is transcribed locally by a 2026 streaming sherpa-onnx model; built-in
+    skills and custom [[skills]] run locally, and an optional planner handles
+    open-ended requests.
 
 BUILT-IN SKILLS:
     open terminal, open browser, open files, lock screen
@@ -24,6 +27,7 @@ BUILT-IN SKILLS:
     volume up, volume down, mute
     take screenshot
     what is on my screen / what's on my screen / look at screen / screen context
+    next window / switch window, previous window, close window
     dictate, open hex
     open opencode, continue opencode, stop opencode
     never mind / cancel
@@ -31,10 +35,8 @@ BUILT-IN SKILLS:
 OPTIONS:
     --config <FILE>     Use this configuration file instead of the default
     --no-config         Ignore configuration files
-    --model-dir <DIR>   Directory containing the sherpa-onnx KWS model
     --device <NAME>     Input device name (case-insensitive substring)
     --terminal <NAME>   Terminal emulator to use (default: auto-detect)
-    --threshold <0-1>   Wake-word confidence threshold (default 0.15)
     --energy-gate <RMS> Skip wake decoding below this RMS (0 disables, default 0.003)
     --cooldown <SECS>   Ignore repeated commands for this long (default 3)
     --wav <FILE>        Test a WAV file instead of listening to the microphone
@@ -45,44 +47,65 @@ OPTIONS:
     --calibrate         Measure room noise and suggest an --energy-gate value
     --list-skills       List built-in and configured skills and exit
     --screen-context    Capture the screen once, OCR it and print the text
+    --asr-model-dir <DIR> Streaming ASR model directory
+    --planner-command <CMD> Optional local/cloud planner command (JSON stdout)
+    --planner-screen-context Capture screen/AT-SPI context before planner calls
+    --planner-allow-shell Allow planner {"action":"shell"} requests
     --status            Show whether the listener is running, paused or stopped
-    --pause             Pause wake-word detection in the running listener
-    --resume            Resume wake-word detection in the running listener
+    --pause             Pause wake/skill detection in the running listener
+    --resume            Resume wake/skill detection in the running listener
     -h, --help          Print this help and exit
     -V, --version       Print the version and exit
 
 CONFIGURATION:
     ~/.config/kestrel/config.toml (or $XDG_CONFIG_HOME/kestrel/config.toml)
 
-    Keys: model_dir, device, terminal, threshold, energy_gate, cooldown,
-          wake_phrase, yield_to_hex, dry_run. CLI flags override file values.
-    `[[skills]]` sections add custom local skills:
+    Keys: asr_model_dir, device, terminal, energy_gate, cooldown, wake_phrase,
+          yield_to_hex, dry_run, planner_command, planner_screen_context,
+          planner_allow_shell. CLI flags override file values.
+    `[[skills]]` sections add custom local skills (matched in the transcript):
         [[skills]]
         name = "notes"
         phrase = "my notes"
         command = "kitty -e nvim ~/notes.md"
 
-    Set needs_screen = true to capture a screenshot and OCR the screen on
-    demand before running the command. The command receives the environment
-    variables KESTREL_SCREENSHOT and KESTREL_SCREEN_TEXT.
+    Set needs_screen = true to capture a screenshot, OCR and AT-SPI context on
+    demand before running the command. The command receives KESTREL_SCREENSHOT,
+    KESTREL_SCREEN_TEXT and KESTREL_ACCESSIBILITY_TEXT.
+
+    Optional planner:
+        planner_command = "path-or-shell-command"
+        planner_screen_context = true
+        planner_allow_shell = false
+
+    The planner command receives KESTREL_TRANSCRIPT (plus the screen/AT-SPI env
+    vars when planner_screen_context is enabled) and prints one JSON action:
+      {"action":"skill","phrase":"open terminal"}
+      {"action":"focus_window","query":"firefox"}
+      {"action":"window","operation":"next|previous|close"}
+      {"action":"type","text":"hello"}
+      {"action":"open","target":"https://example.com"}
+      {"action":"notify","text":"..."}
+      {"action":"shell","command":"..."}   (requires planner_allow_shell=true)
+      {"action":"none","text":"..."}
 
 ENVIRONMENT:
     XDG_DATA_HOME       Used to find the default model directory
     XDG_CONFIG_HOME     Used to find the default configuration file
-    XDG_STATE_HOME      Used for screen-context files and logs
+    XDG_STATE_HOME      Used for screen-context, AT-SPI files and logs
     KESTREL_CONFIG      Alternative configuration file path
     KESTREL_RUNTIME_DIR Directory for the pid/state control files
     KESTREL_TERMINAL    Preferred terminal emulator; same names as --terminal
 
-Audio is processed locally by the sherpa-onnx keyword spotter. Built-in skills
-use local Linux tools only; the network is never used by the core daemon.
+Audio is transcribed locally by sherpa-onnx 2.0.4 with the 2026 X-ASR streaming
+model. Built-in skills use local Linux tools only; the core daemon never sends
+audio, screen images or transcripts over the network unless a configured planner
+command does so. X11 and Wayland are both supported through native local tools.
 "#
 
 pub struct Config {
-    pub model_dir: str
     pub device: Option<str>
     pub terminal: Option<str>
-    pub threshold: f32
     pub energy_gate: f32
     pub cooldown_ns: u64
     pub wav: str
@@ -90,6 +113,10 @@ pub struct Config {
     pub yield_to_hex: bool
     pub calibrate_seconds: u64
     pub wake_phrase: str
+    pub asr_model_dir: str
+    pub planner_command: str
+    pub planner_screen_context: bool
+    pub planner_allow_shell: bool
     pub config_path: str
     pub run_text: str
 }
@@ -108,6 +135,7 @@ pub enum CommandKind {
     ListSkills
     ScreenContext
     RunText
+    Transcribe
 }
 
 pub struct ParsedCommand {
@@ -115,7 +143,6 @@ pub struct ParsedCommand {
     pub config: Config
 }
 
-pub const DEFAULT_THRESHOLD: f32 = 0.15
 pub const DEFAULT_ENERGY_GATE: f32 = 0.003
 pub const DEFAULT_COOLDOWN_NS: u64 = 3_000_000_000
 pub const DEFAULT_CALIBRATE_SECONDS: u64 = 3
@@ -135,8 +162,8 @@ pub fn default_config_path() -> str needs { std.sys.Env } {
     std.path.join(config_home(), "kestrel/config.toml")
 }
 
-pub fn default_model_dir() -> str needs { std.sys.Env } {
-    let data_home: str = match std.sys.Env.var("XDG_DATA_HOME") {
+fn data_home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("XDG_DATA_HOME") {
         .Some(v) => if v.is_empty() {
             match std.sys.Env.var("HOME") {
                 .Some(home) => if home.is_empty() { "." } else { std.path.join(home, ".local/share") },
@@ -150,15 +177,17 @@ pub fn default_model_dir() -> str needs { std.sys.Env } {
             .None => ".",
         },
     }
-    std.path.join(data_home, "kestrel/models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01")
+}
+
+pub fn default_asr_model_dir() -> str needs { std.sys.Env } {
+    std.path.join(data_home_dir(), "kestrel/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05")
 }
 
 pub fn default_config() -> Config needs { std.sys.Env } {
     Config {
-        model_dir: default_model_dir(),
+        asr_model_dir: default_asr_model_dir(),
         device: .None,
         terminal: .None,
-        threshold: DEFAULT_THRESHOLD,
         energy_gate: DEFAULT_ENERGY_GATE,
         cooldown_ns: DEFAULT_COOLDOWN_NS,
         wav: "",
@@ -166,6 +195,9 @@ pub fn default_config() -> Config needs { std.sys.Env } {
         yield_to_hex: true,
         calibrate_seconds: DEFAULT_CALIBRATE_SECONDS,
         wake_phrase: DEFAULT_WAKE_PHRASE.clone(),
+        planner_command: "",
+        planner_screen_context: false,
+        planner_allow_shell: false,
         config_path: "",
         run_text: "",
     }
@@ -175,17 +207,6 @@ fn parse_float(value: str) -> Option<f64> {
     try { .Some(std.num.parse_f64(value)?) } catch {
         std.Malformed { .. } => .None,
     }
-}
-
-fn parse_threshold(value: str) -> Result<f32, str> {
-    let parsed: f64 = match parse_float(value) {
-        .Some(v) => v,
-        .None => return .Err("invalid threshold: ${value}"),
-    }
-    if parsed < 0.0 || parsed > 1.0 {
-        return .Err("threshold must be between 0 and 1: ${value}")
-    }
-    .Ok(parsed.to_f32())
 }
 
 fn parse_energy_gate(value: str) -> Result<f32, str> {
@@ -314,16 +335,7 @@ pub fn apply_config_text(mut cfg: Config, text: str) -> Result<(), str> {
         }
         let key: str = line[0..eq.to_u64()].trim()
         let raw_value: str = line[(eq.to_u64() + 1u64)..line.len()].trim()
-        if key == "model_dir" {
-            let value: str = match parse_config_string(raw_value) {
-                .Ok(v) => v,
-                .Err(e) => return .Err(config_error(line_no, e)),
-            }
-            if value.is_empty() {
-                return .Err(config_error(line_no, "model_dir cannot be empty"))
-            }
-            cfg.model_dir = value
-        } else if key == "device" {
+        if key == "device" {
             let value: str = match parse_config_string(raw_value) {
                 .Ok(v) => v,
                 .Err(e) => return .Err(config_error(line_no, e)),
@@ -338,15 +350,6 @@ pub fn apply_config_text(mut cfg: Config, text: str) -> Result<(), str> {
                 .None
             } else {
                 .Some(value)
-            }
-        } else if key == "threshold" {
-            let value: str = match parse_config_string(raw_value) {
-                .Ok(v) => v,
-                .Err(e) => return .Err(config_error(line_no, e)),
-            }
-            cfg.threshold = match parse_threshold(value) {
-                .Ok(v) => v,
-                .Err(e) => return .Err(config_error(line_no, e)),
             }
         } else if key == "energy_gate" {
             let value: str = match parse_config_string(raw_value) {
@@ -375,6 +378,36 @@ pub fn apply_config_text(mut cfg: Config, text: str) -> Result<(), str> {
                 return .Err(config_error(line_no, "wake_phrase cannot be empty"))
             }
             cfg.wake_phrase = value
+        } else if key == "asr_model_dir" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.asr_model_dir = value
+        } else if key == "planner_command" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.planner_command = value
+        } else if key == "planner_screen_context" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.planner_screen_context = match parse_bool(value) {
+                .Some(v) => v,
+                .None => return .Err(config_error(line_no, "planner_screen_context must be true or false")),
+            }
+        } else if key == "planner_allow_shell" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.planner_allow_shell = match parse_bool(value) {
+                .Some(v) => v,
+                .None => return .Err(config_error(line_no, "planner_allow_shell must be true or false")),
+            }
         } else if key == "yield_to_hex" {
             let value: str = match parse_config_string(raw_value) {
                 .Ok(v) => v,
@@ -435,6 +468,7 @@ fn subcommand_kind(value: str) -> Option<CommandKind> {
     else if value == "skills" || value == "list-skills" || value == "--list-skills" { .Some(.ListSkills) }
     else if value == "screen-context" || value == "--screen-context" { .Some(.ScreenContext) }
     else if value == "run" { .Some(.RunText) }
+    else if value == "transcribe" { .Some(.Transcribe) }
     else { .None }
 }
 
@@ -519,15 +553,27 @@ pub fn parse_args(args: Vec<str>) -> Result<ParsedCommand, str> needs { std.sys.
         } else if flag == "--dry-run" {
             cfg.dry_run = true
             i += 1u64
-        } else if kind is .RunText && !flag.starts_with("-") {
+        } else if (kind is .RunText || kind is .Transcribe) && !flag.starts_with("-") {
             cfg.run_text = flag.clone()
             i += 1u64
-        } else if flag == "--model-dir" {
+        } else if flag == "--asr-model-dir" {
             if i + 1u64 >= args.len() {
-                return .Err("--model-dir requires a value")
+                return .Err("--asr-model-dir requires a value")
             }
-            cfg.model_dir = args[i + 1u64].clone()
+            cfg.asr_model_dir = args[i + 1u64].clone()
             i += 2u64
+        } else if flag == "--planner-command" {
+            if i + 1u64 >= args.len() {
+                return .Err("--planner-command requires a value")
+            }
+            cfg.planner_command = args[i + 1u64].clone()
+            i += 2u64
+        } else if flag == "--planner-screen-context" {
+            cfg.planner_screen_context = true
+            i += 1u64
+        } else if flag == "--planner-allow-shell" {
+            cfg.planner_allow_shell = true
+            i += 1u64
         } else if flag == "--device" {
             if i + 1u64 >= args.len() {
                 return .Err("--device requires a value")
@@ -543,15 +589,6 @@ pub fn parse_args(args: Vec<str>) -> Result<ParsedCommand, str> needs { std.sys.
                 cfg.terminal = .None
             } else {
                 cfg.terminal = .Some(value.clone())
-            }
-            i += 2u64
-        } else if flag == "--threshold" {
-            if i + 1u64 >= args.len() {
-                return .Err("--threshold requires a value")
-            }
-            cfg.threshold = match parse_threshold(args[i + 1u64]) {
-                .Ok(v) => v,
-                .Err(e) => return .Err(e),
             }
             i += 2u64
         } else if flag == "--energy-gate" {
@@ -602,6 +639,9 @@ pub fn parse_args(args: Vec<str>) -> Result<ParsedCommand, str> needs { std.sys.
     }
     if kind is .RunText && cfg.run_text.is_empty() {
         return .Err("run requires a phrase, e.g. kestrel run \"open terminal\"")
+    }
+    if kind is .Transcribe && cfg.run_text.is_empty() {
+        return .Err("transcribe requires a WAV file, e.g. kestrel transcribe sample.wav")
     }
     .Ok(ParsedCommand { kind, config: cfg })
 }

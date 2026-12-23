@@ -1,96 +1,68 @@
 namespace kestrel
 
-fn tiny_vocab() -> Vec<str> {
-    let v: Vec<str> = Vec.new<str>()
-    v.push("▁".clone())
-    v.push("A".clone())
-    v.push("B".clone())
-    v.push("▁A".clone())
-    v.push("▁B".clone())
-    v.push("AB".clone())
-    v.push("▁AB".clone())
-    v
-}
-
-fn letters_vocab() -> Vec<str> {
-    let v: Vec<str> = Vec.new<str>()
-    v.push("▁".clone())
-    v.push("'".clone())
-    for c in 65..91u8 {
-        let b: std.bytes.Bytes = std.bytes.Bytes.new()
-        b.push_byte(c)
-        let s: str = try { b.to_str()? } catch { std.Malformed { .. } => "" }
-        v.push(s)
-    }
-    v
-}
-
-fn write_tokens(path: str, vocab: Vec<str>) needs { std.sys.Host } {
-    let text: str = ""
-    let i: u64 = 0u64
-    for piece in vocab.view_of() {
-        text.push("${piece} ${i}\n")
-        i += 1u64
-    }
-    std.sys.write_text(path, text) catch { std.sys.IoError { .. } => assert false }
-}
-
-test "tokenizes phrases with the model vocabulary" {
-    let vocab: Vec<str> = tiny_vocab()
-    assert phrase_tokens("ab", vocab.view_of()) is .Ok("▁AB")
-    assert phrase_tokens("ba", vocab.view_of()) is .Ok("▁B A")
-    assert phrase_tokens("ab ab", vocab.view_of()) is .Ok("▁AB ▁AB")
-    assert phrase_tokens("", vocab.view_of()).is_err()
-    assert phrase_tokens("...", vocab.view_of()).is_err()
-}
-
-test "builds wake and skill keyword lines" {
-    let vocab: Vec<str> = tiny_vocab()
-    assert wake_keyword_line("ab", vocab.view_of()) is .Ok("▁AB\n")
-    assert keyword_line("ab", vocab.view_of(), "0.10") is .Ok("▁AB #0.10\n")
+test "normalizes words and matches phrases at word boundaries" {
+    assert normalize_words("Hey, Kestrel!") == "hey kestrel"
+    assert normalize_words("what's on my screen?") == "whats on my screen"
+    assert text_contains_phrase("Hey Kestrel open terminal", "hey kestrel")
+    assert text_contains_phrase("please open terminal now", "open terminal")
+    assert !text_contains_phrase("block the door", "lock")
+    assert strip_leading_phrase("Hey Kestrel, open terminal", "Hey Kestrel") == "open terminal"
+    assert strip_leading_phrase("open terminal", "Hey Kestrel") == "open terminal"
 }
 
 test "built-in skills cover general Linux actions" {
-    provide { std.sys.Host } {
-        let vocab: Vec<str> = letters_vocab()
-        let skills: Vec<Skill> = match builtin_skills(vocab.view_of()) {
-            .Ok(list) => list,
-            .Err(e) => {
-                std.sys.Stdio.eprintln("builtin_skills failed: ${e}")
-                assert false
-                Vec.new<Skill>()
-            },
-        }
-        assert skills.len() > 30u64
-        let terminal: u64 = find_skill_by_phrase(skills.view_of(), "open terminal") ?? 999u64
-        assert terminal < skills.len()
-        assert skills[terminal].action is .Terminal
-        let screen: u64 = find_skill_by_phrase(skills.view_of(), "what's on my screen") ?? 999u64
-        assert screen < skills.len()
-        assert skills[screen].action is .ScreenContext
-        let shot: u64 = find_skill_by_phrase(skills.view_of(), "take screenshot") ?? 999u64
-        assert shot < skills.len()
-        assert skills[shot].action is .Screenshot
-        let cancel: u64 = find_skill_by_phrase(skills.view_of(), "never mind") ?? 999u64
-        assert cancel < skills.len()
-        assert skills[cancel].action is .Cancel
-        assert find_skill_by_phrase(skills.view_of(), "nonexistent skill") is .None
-        assert skill_keyword_lines(skills.view_of()).ends_with("\n")
+    let skills: Vec<Skill> = match builtin_skills() {
+        .Ok(list) => list,
+        .Err(_) => {
+            assert false
+            Vec.new<Skill>()
+        },
     }
+    assert skills.len() > 35u64
+    let terminal: u64 = find_skill_by_phrase(skills.view_of(), "open terminal") ?? 999u64
+    assert terminal < skills.len()
+    assert skills[terminal].action is .Terminal
+    let screen: u64 = find_skill_by_phrase(skills.view_of(), "what's on my screen") ?? 999u64
+    assert screen < skills.len()
+    assert skills[screen].action is .ScreenContext
+    let next_window: u64 = find_skill_by_phrase(skills.view_of(), "next window") ?? 999u64
+    assert next_window < skills.len()
+    assert skills[next_window].action is .WindowNext
+    let close_window: u64 = find_skill_by_phrase(skills.view_of(), "close window") ?? 999u64
+    assert close_window < skills.len()
+    assert skills[close_window].action is .WindowClose
+    let cancel: u64 = find_skill_by_phrase(skills.view_of(), "never mind") ?? 999u64
+    assert cancel < skills.len()
+    assert skills[cancel].action is .Cancel
+    assert find_skill_by_phrase(skills.view_of(), "nonexistent skill") is .None
+}
+
+test "finds skills inside natural transcripts" {
+    let skills: Vec<Skill> = match builtin_skills() {
+        .Ok(list) => list,
+        .Err(_) => {
+            assert false
+            Vec.new<Skill>()
+        },
+    }
+    let terminal: u64 = find_skill_in_text(skills.view_of(), "Hey Kestrel, open terminal please") ?? 999u64
+    assert terminal < skills.len()
+    assert skills[terminal].action is .Terminal
+    let context: u64 = find_skill_in_text(skills.view_of(), "what's on my screen") ?? 999u64
+    assert context < skills.len()
+    assert skills[context].action is .ScreenContext
+    assert find_skill_in_text(skills.view_of(), "do something completely unknown") is .None
 }
 
 test "loads custom skills with on-demand screen context" {
     provide { std.sys.Host } {
         let base: str = "/tmp/kestrel-skills-test-${std.sys.Process.pid()}"
-        let model_dir: str = "${base}/model"
         let config_path: str = "${base}/config.toml"
         try { std.sys.Fs.create_dir("/tmp")? } catch { std.sys.IoError { .. } => () }
         try { std.sys.Fs.create_dir(base.clone())? } catch { std.sys.IoError { .. } => () }
-        try { std.sys.Fs.create_dir(model_dir.clone())? } catch { std.sys.IoError { .. } => () }
-        write_tokens("${model_dir}/tokens.txt", letters_vocab())
         let text: str = "threshold = 0.20\n\n[[skills]]\nname = \"notes\"\nphrase = \"my notes\"\ncommand = \"echo hi\"\n\n[[skills]]\nname = \"lookup\"\nphrase = \"lookup stuff\"\ncommand = \"read \\\"$$KESTREL_SCREEN_TEXT\\\"\"\nneeds_screen = true\n"
         std.sys.write_text(config_path.clone(), text) catch { std.sys.IoError { .. } => assert false }
-        let skills: Vec<Skill> = match load_skills(model_dir, config_path) {
+        let skills: Vec<Skill> = match load_skills(config_path) {
             .Ok(list) => list,
             .Err(e) => {
                 std.sys.Stdio.eprintln("load_skills failed: ${e}")
@@ -103,7 +75,7 @@ test "loads custom skills with on-demand screen context" {
         assert skills[notes].action is .Shell
         assert skills[notes].command == "echo hi"
         assert !skills[notes].needs_screen
-        let lookup: u64 = find_skill_by_phrase(skills.view_of(), "lookup stuff") ?? 999u64
+        let lookup: u64 = find_skill_in_text(skills.view_of(), "please lookup stuff") ?? 999u64
         assert lookup < skills.len()
         assert skills[lookup].action is .Shell
         assert skills[lookup].needs_screen
@@ -115,14 +87,11 @@ test "loads custom skills with on-demand screen context" {
 test "rejects conflicting or malformed custom skills" {
     provide { std.sys.Host } {
         let base: str = "/tmp/kestrel-skills-bad-${std.sys.Process.pid()}"
-        let model_dir: str = "${base}/model"
         let config_path: str = "${base}/config.toml"
         try { std.sys.Fs.create_dir("/tmp")? } catch { std.sys.IoError { .. } => () }
         try { std.sys.Fs.create_dir(base.clone())? } catch { std.sys.IoError { .. } => () }
-        try { std.sys.Fs.create_dir(model_dir.clone())? } catch { std.sys.IoError { .. } => () }
-        write_tokens("${model_dir}/tokens.txt", letters_vocab())
         std.sys.write_text(config_path.clone(), "[[skills]]\nphrase = \"open terminal\"\ncommand = \"echo\"\n") catch { std.sys.IoError { .. } => assert false }
-        assert load_skills(model_dir.clone(), config_path.clone()).is_err()
+        assert load_skills(config_path.clone()).is_err()
         std.sys.write_text(config_path.clone(), "[[skills]]\nphrase = \"my notes\"\n") catch { std.sys.IoError { .. } => assert false }
         assert load_custom_skill_defs(config_path.clone()).is_err()
         std.sys.write_text(config_path.clone(), "[[skills]]\nphrase = \"my notes\"\ncommand = \"echo\"\nother = 1\n") catch { std.sys.IoError { .. } => assert false }

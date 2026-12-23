@@ -33,7 +33,7 @@ jobs:
         run: bash scripts/fetch-deps.sh
 
       - name: Shell syntax
-        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh
+        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh tests/planner_desktop_test.sh
 
       - name: Service manager tests
         run: bash tests/service_managers_test.sh
@@ -70,6 +70,22 @@ jobs:
 
       - name: Screen context test
         run: bash tests/screen_context_test.sh ./dist/kestrel
+
+      - name: Planner/desktop test
+        run: bash tests/planner_desktop_test.sh ./dist/kestrel
+
+      - name: Streaming ASR test (2026 model)
+        run: |
+          set -euo pipefail
+          MODEL="sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"
+          URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${MODEL}.tar.bz2"
+          curl -fsSL "${URL}" -o /tmp/asr-model.tar.bz2
+          printf '%s  %s\n' "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74" "/tmp/asr-model.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/kestrel-asr
+          tar -xjf /tmp/asr-model.tar.bz2 -C /tmp/kestrel-asr
+          OUT="$(./dist/kestrel --no-config --asr-model-dir "/tmp/kestrel-asr/${MODEL}" transcribe "/tmp/kestrel-asr/${MODEL}/test_wavs/0.wav")"
+          printf '%s\n' "${OUT}"
+          printf '%s\n' "${OUT}" | grep -q "Monday"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

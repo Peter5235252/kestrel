@@ -148,7 +148,7 @@ if [ -f "\$pidfile" ]; then
     fi
 fi
 while :; do
-    "\$BIN" --model-dir "\$MODEL_DIR" >> "\$LOG" 2>&1
+    "\$BIN" --asr-model-dir "\$MODEL_DIR" >> "\$LOG" 2>&1
     sleep 3
 done
 EOF
@@ -178,7 +178,7 @@ ConditionPathExists=${bin}
 [Service]
 Type=simple
 WorkingDirectory=%h
-ExecStart=${bin} --model-dir ${model_dir}
+ExecStart=${bin} --asr-model-dir ${model_dir}
 Restart=on-failure
 RestartSec=3
 Nice=10
@@ -216,7 +216,7 @@ service_install_runit() {
     cat > "${service_dir}/run" <<EOF
 #!/bin/sh
 exec 2>&1
-exec "${bin}" --model-dir "${model_dir}" >> "${log}" 2>&1
+exec "${bin}" --asr-model-dir "${model_dir}" >> "${log}" 2>&1
 EOF
     chmod 755 "${service_dir}/run"
 
@@ -266,7 +266,7 @@ service_install_s6() {
     cat > "${service_dir}/run" <<EOF
 #!/bin/sh
 exec 2>&1
-exec "${bin}" --model-dir "${model_dir}" >> "${log}" 2>&1
+exec "${bin}" --asr-model-dir "${model_dir}" >> "${log}" 2>&1
 EOF
     chmod 755 "${service_dir}/run"
     svscan_bin="$(command -v s6-svscan)"
@@ -305,7 +305,7 @@ service_install_openrc() {
 description="Kestrel voice layer"
 supervisor=supervise-daemon
 command="${bin}"
-command_args="--model-dir ${model_dir}"
+command_args="--asr-model-dir ${model_dir}"
 respawn_delay=3
 
 depend() {
@@ -339,7 +339,7 @@ service_install_dinit() {
     mkdir -p "${dir}" "$(dirname "${log}")"
     cat > "${service}" <<EOF
 type = process
-command = ${bin} --model-dir ${model_dir}
+command = ${bin} --asr-model-dir ${model_dir}
 working-dir = ${HOME}
 logfile = ${log}
 restart = true
@@ -390,7 +390,7 @@ PIDFILE="/run/kestrel.pid"
 case "\$1" in
   start)
     start-stop-daemon --start --background --make-pidfile --pidfile "\$PIDFILE" \\
-      --exec "\$DAEMON" -- --model-dir "${model_dir}"
+      --exec "\$DAEMON" -- --asr-model-dir "${model_dir}"
     ;;
   stop)
     start-stop-daemon --stop --pidfile "\$PIDFILE" --retry TERM/5/KILL/5

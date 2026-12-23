@@ -1,0 +1,81 @@
+namespace kestrel
+
+fn plan_ok(output: str) -> Plan {
+    match parse_plan(output) {
+        .Ok(plan) => plan,
+        .Err(_) => {
+            assert false
+            Plan { action: .None, phrase: "", query: "", text: "", target: "", command: "" }
+        },
+    }
+}
+
+test "parses planner JSON actions" {
+    let notify: Plan = plan_ok("{\"action\":\"notify\",\"text\":\"Hello\"}")
+    assert notify.action is .Notify
+    assert notify.text == "Hello"
+
+    let skill: Plan = plan_ok("{\"action\":\"skill\",\"phrase\":\"open terminal\"}")
+    assert skill.action is .Skill
+    assert skill.phrase == "open terminal"
+
+    let focus: Plan = plan_ok("{\"action\":\"focus_window\",\"query\":\"Firefox\"}")
+    assert focus.action is .FocusWindow
+    assert focus.query == "Firefox"
+
+    let next: Plan = plan_ok("{\"action\":\"window\",\"operation\":\"next\"}")
+    assert next.action is .WindowNext
+    let prev: Plan = plan_ok("{\"action\":\"window\",\"operation\":\"previous\"}")
+    assert prev.action is .WindowPrevious
+    let close: Plan = plan_ok("{\"action\":\"window\",\"operation\":\"close\"}")
+    assert close.action is .WindowClose
+
+    let typed: Plan = plan_ok("{\"action\":\"type\",\"text\":\"hello world\"}")
+    assert typed.action is .TypeText
+    assert typed.text == "hello world"
+
+    let opened: Plan = plan_ok("{\"action\":\"open\",\"target\":\"https://example.com\"}")
+    assert opened.action is .Open
+    assert opened.target == "https://example.com"
+
+    let shell: Plan = plan_ok("{\"action\":\"shell\",\"command\":\"echo hi\"}")
+    assert shell.action is .Shell
+    assert shell.command == "echo hi"
+
+    let none: Plan = plan_ok("{\"action\":\"none\",\"text\":\"nothing\"}")
+    assert none.action is .None
+}
+
+test "rejects invalid planner responses" {
+    assert parse_plan("not json").is_err()
+    assert parse_plan("[1,2]").is_err()
+    assert parse_plan("{\"text\":\"missing action\"}").is_err()
+    assert parse_plan("{\"action\":\"unknown\"}").is_err()
+    assert parse_plan("{\"action\":\"skill\"}").is_err()
+    assert parse_plan("{\"action\":\"focus_window\"}").is_err()
+    assert parse_plan("{\"action\":\"window\",\"operation\":\"explode\"}").is_err()
+    assert parse_plan("{\"action\":\"notify\",\"text\":42}").is_err()
+}
+
+test "extracts natural command suffixes" {
+    assert extract_after_prefix("focus Firefox", "focus") is .Some("Firefox")
+    assert extract_after_prefix("switch to my terminal", "switch to") is .Some("my terminal")
+    assert extract_after_prefix("go to Files", "go to") is .Some("Files")
+    assert extract_after_prefix("type hello world", "type") is .Some("hello world")
+    assert extract_after_prefix("focus", "focus") is .None
+    assert extract_after_prefix("different words", "focus") is .None
+}
+
+test "invokes local planner command and returns stdout" {
+    provide { std.sys.Host } {
+        let cfg: Config = default_config()
+        cfg.planner_command = "printf '{\"action\":\"notify\",\"text\":\"ok\"}'".clone()
+        match invoke_planner(cfg, "test transcript", "", "", "") {
+            .Ok(output) => assert output.contains("ok"),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("planner failed: ${e}")
+                assert false
+            },
+        }
+    }
+}

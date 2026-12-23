@@ -1,0 +1,144 @@
+/// Streaming general speech recognition via sherpa-onnx's online recognizer.
+namespace kestrel
+
+pub const ASR_ENCODER_FILE: str = "encoder.int8.onnx"
+pub const ASR_DECODER_FILE: str = "decoder.onnx"
+pub const ASR_JOINER_FILE: str = "joiner.int8.onnx"
+pub const ASR_TOKENS_FILE: str = "tokens.txt"
+
+pub fn model_file(model_dir: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let path: str = std.path.join(model_dir, name)
+    let regular: bool = try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !regular {
+        return .Err("missing ASR model file: ${path}\nRun install.sh to download the streaming ASR model.")
+    }
+    .Ok(path)
+}
+
+pub struct AsrUpdate {
+    pub text: str
+    pub endpoint: bool
+}
+
+@derive(Copy)
+pub struct Asr {
+    pub handle: std.ffi.MutPtr<u8>
+}
+
+pub fn asr_model_available(model_dir: str) -> bool needs { std.sys.Fs } {
+    if model_dir.is_empty() { return false }
+    let files: [str; 4] = [ASR_ENCODER_FILE, ASR_DECODER_FILE, ASR_JOINER_FILE, ASR_TOKENS_FILE]
+    for name in files {
+        let path: str = std.path.join(model_dir, name)
+        let regular: bool = try {
+            let st: std.sys.Stat = std.sys.Fs.stat(path)?
+            st.kind is std.sys.FileKind.File
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !regular { return false }
+    }
+    true
+}
+
+pub fn Asr.new(model_dir: str) -> Result<Asr, str> needs { std.sys.Fs, std.mem.Arena, VoiceFfi } {
+    let encoder: str = match model_file(model_dir, ASR_ENCODER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    let decoder: str = match model_file(model_dir, ASR_DECODER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    let joiner: str = match model_file(model_dir, ASR_JOINER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    let tokens: str = match model_file(model_dir, ASR_TOKENS_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    let created: std.Result<Option<std.ffi.MutPtr<u8>>, std.Malformed> = try {
+        let c_encoder: std.ffi.CStr = std.ffi.CStr.from_str(encoder)?
+        let c_decoder: std.ffi.CStr = std.ffi.CStr.from_str(decoder)?
+        let c_joiner: std.ffi.CStr = std.ffi.CStr.from_str(joiner)?
+        let c_tokens: std.ffi.CStr = std.ffi.CStr.from_str(tokens)?
+        .Ok(VoiceFfi.ov_asr_create(c_encoder, c_decoder, c_joiner, c_tokens))
+    } catch {
+        std.Malformed { .. } => .Err(std.Malformed { at: 0 }),
+    }
+    let handle: Option<std.ffi.MutPtr<u8>> = match created {
+        .Ok(h) => h,
+        .Err(_) => return .Err("streaming ASR model path contains a NUL byte"),
+    }
+    match handle {
+        .Some(h) => .Ok(Asr { handle: h }),
+        .None => .Err("could not create the streaming ASR recognizer from ${model_dir}"),
+    }
+}
+
+pub fn Asr.accept(asr: Asr, sample_rate: u32, samples: [f32]) -> AsrUpdate needs { std.mem.Arena, VoiceFfi } {
+    let buf: [u8] = std.slice.new<u8>(2048u64, 0u8)
+    let endpoint: i32 = VoiceFfi.ov_asr_accept(asr.handle, sample_rate.to_i32(), samples, mut buf)
+    AsrUpdate {
+        text: cbuf_text(buf),
+        endpoint: endpoint == 1,
+    }
+}
+
+pub fn Asr.reset(asr: Asr) needs { VoiceFfi } {
+    VoiceFfi.ov_asr_reset(asr.handle)
+}
+
+pub fn Asr.close(asr: Asr) needs { VoiceFfi } {
+    VoiceFfi.ov_asr_free(asr.handle)
+}
+
+/// Offline CLI test: transcribe a WAV file with the streaming model.
+pub fn run_transcribe(model_dir: str, wav_path: str) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
+    if !asr_model_available(model_dir) {
+        return .Err("streaming ASR model not found in ${model_dir}")
+    }
+    let wave: Wave = Wave.open(wav_path)?
+    if wave.sample_rate == 0u32 {
+        wave.close()
+        return .Err("WAV file has an invalid sample rate")
+    }
+    let asr: Asr = match Asr.new(model_dir) {
+        .Ok(a) => a,
+        .Err(e) => {
+            wave.close()
+            return .Err(e)
+        },
+    }
+    let chunk: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
+    let offset: u64 = 0u64
+    let last_text: str = ""
+    while offset < wave.length.to_u64() {
+        let want: u64 = if wave.length.to_u64() - offset > AUDIO_CHUNK { AUDIO_CHUNK } else { wave.length.to_u64() - offset }
+        let copied: u32 = wave.read_chunk(offset.to_u32(), mut chunk)
+        if copied.to_u64() < want {
+            let i: u64 = copied.to_u64()
+            while i < want { chunk[i] = 0.0; i += 1u64 }
+        }
+        let samples: [f32] = chunk[0..want]
+        let update: AsrUpdate = asr.accept(wave.sample_rate, samples)
+        if !update.text.is_empty() { last_text = update.text.clone() }
+        if update.endpoint {
+            if !last_text.is_empty() {
+                std.sys.Stdio.write_out("${last_text}\n") catch { std.sys.IoError { .. } => () }
+                last_text = ""
+            }
+            asr.reset()
+        }
+        offset += want
+    }
+    // Flush the tail with silence so the last utterance reaches an endpoint.
+    let silence: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
+    let flush: u64 = 0u64
+    while flush < 20u64 && !last_text.is_empty() && wave.sample_rate > 0u32 {
+        let update: AsrUpdate = asr.accept(wave.sample_rate, silence)
+        if !update.text.is_empty() { last_text = update.text.clone() }
+        if update.endpoint { break }
+        flush += 1u64
+    }
+    if !last_text.is_empty() {
+        std.sys.Stdio.write_out("${last_text}\n") catch { std.sys.IoError { .. } => () }
+    }
+    asr.close()
+    wave.close()
+    .Ok(())
+}

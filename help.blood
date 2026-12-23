@@ -7,66 +7,71 @@ set -euo pipefail
 clear
 
 cat <<'HELP'
-Kestrel - fast, local-first voice layer for Linux
-=================================================
+Kestrel - fast, local-first voice layer for Linux (X11 + Wayland)
+================================================================
 
-  Say "Hey Kestrel", then a skill phrase within five seconds.
+  Say "Hey Kestrel", then a skill phrase or natural request within five seconds.
 
 Built-in skills
 ---------------
-  "open terminal"              Open a terminal window
-  "open browser"               Open the default browser
-  "open files"                 Open the file manager at your home directory
-  "lock screen"                Lock the desktop session
-  "play music" / "pause music" Toggle media playback (playerctl)
+  "open terminal" / "terminal"   Open a terminal window
+  "open browser" / "browser"     Open the default browser
+  "open files" / "file manager"  Open the file manager at $HOME
+  "lock screen" / "lock"         Lock the desktop session
+  "play music" / "pause music"   Toggle media playback (playerctl)
   "next track" / "previous track"
-  "volume up" / "volume down"  Change output volume
-  "mute"                       Toggle mute
-  "take screenshot"            Capture the screen to ~/Pictures/Screenshots
-  "what is on my screen"       Capture the screen once, OCR it, copy text
-  "what's on my screen"        Alias for on-demand screen context
-  "dictate"                    Toggle Hex voice dictation
-  "open hex"                   Open Hex
-  "open opencode"              Open OpenCode
-  "continue opencode"          Resume the last OpenCode session
-  "stop opencode"              Interrupt active OpenCode responses
-  "never mind" / "cancel"      Cancel the listening window
+  "volume up" / "volume down"    Change output volume
+  "mute"                         Toggle mute
+  "take screenshot"              Capture to ~/Pictures/Screenshots
+  "what is on my screen"         One screenshot + OCR + AT-SPI snapshot
+  "next window" / "switch window"
+  "previous window" / "close window"
+  "dictate" / "open hex"         Optional Hex integration
+  "open opencode" / "continue opencode" / "stop opencode"
+  "never mind" / "cancel"        Cancel the listening window
+
+Natural requests
+----------------
+  "focus firefox" / "switch to firefox" / "go to files"
+  "type hello world"             Inject text via wtype/xdotool/ydotool
+
+Optional planner
+----------------
+  Set planner_command in ~/.config/kestrel/config.toml. The command receives
+  KESTREL_TRANSCRIPT (plus KESTREL_SCREENSHOT / KESTREL_SCREEN_TEXT /
+  KESTREL_ACCESSIBILITY_TEXT when planner_screen_context = true) and prints
+  JSON: {"action":"skill","phrase":"..."} or focus_window, window, type, open,
+  notify, none, or shell (shell requires planner_allow_shell = true).
 
 Custom skills
 -------------
-  Add [[skills]] sections to ~/.config/kestrel/config.toml:
+  [[skills]]
+  name = "notes"
+  phrase = "my notes"
+  command = "kitty -e nvim ~/notes.md"
 
-    [[skills]]
-    name = "notes"
-    phrase = "my notes"
-    command = "kitty -e nvim ~/notes.md"
-
-  Set needs_screen = true to capture the screen once before the command runs.
-  The command receives KESTREL_SCREENSHOT and KESTREL_SCREEN_TEXT env vars.
+  needs_screen = true captures screenshot + OCR + AT-SPI only when that skill
+  runs, exporting KESTREL_SCREENSHOT, KESTREL_SCREEN_TEXT and
+  KESTREL_ACCESSIBILITY_TEXT.
 
 On-demand screen context
 ------------------------
-  kestrel screen-context       Capture one screenshot and OCR it to stdout
-  Screenshots and OCR text are stored in
-  ~/.local/state/kestrel/screen-context/ (screen.png, screen.txt).
+  kestrel screen-context           Print OCR text and save:
+    ~/.local/state/kestrel/screen-context/{screen.png,screen.txt,atspi.txt}
 
-Listener control and diagnostics
---------------------------------
-  kestrel status
-  kestrel pause
-  kestrel resume
-  kestrel doctor
-  kestrel calibrate
+Controls and diagnostics
+------------------------
+  kestrel status / pause / resume
+  kestrel doctor / calibrate
   kestrel --list-skills
+  kestrel transcribe file.wav
   kestrel run "open terminal" --dry-run
 
 Config and service
 ------------------
   ~/.config/kestrel/config.toml
-  Installer detects systemd, runit, OpenRC, dinit, s6 or SysVinit, and falls
-  back to an XDG desktop autostart entry. Set
   KESTREL_SERVICE_MANAGER=systemd|runit|openrc|dinit|s6|sysvinit|autostart
-  overrides detection when running install.sh.
+  overrides installer service detection.
 
   systemd:   systemctl --user status kestrel
              systemctl --user restart kestrel
@@ -82,8 +87,8 @@ Config and service
   fallback:  kestrel status
   logs (non-systemd): tail -f ~/.local/state/kestrel/kestrel.log
 
-Audio and screen context stay local. Built-in skills use local Linux tools only;
-the core daemon never sends audio or screen data over the network.
+Audio is transcribed locally by the 2026 streaming sherpa-onnx model. Built-in
+skills use local Linux tools only. Screen/AT-SPI context is captured on demand.
 HELP
 
 printf 'Press Enter to close...'

@@ -114,11 +114,11 @@ test_detection() {
 test_systemd_install() {
     new_case
     stub systemctl 0
-    PATH="${BIN}:/usr/bin:/bin" install_service_manager systemd "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "Peter5235252/kestrel"
+    PATH="${BIN}:/usr/bin:/bin" install_service_manager systemd "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "Peter5235252/kestrel"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "systemd"
     UNIT="${XDG_CONFIG_HOME}/systemd/user/kestrel.service"
     assert_file "${UNIT}"
-    assert_contains "${UNIT}" "ExecStart=${HOME_DIR}/.local/bin/kestrel --model-dir /models/kws"
+    assert_contains "${UNIT}" "ExecStart=${HOME_DIR}/.local/bin/kestrel --asr-model-dir /models/asr"
     assert_contains "${UNIT}" "RuntimeDirectory=kestrel"
     assert_contains "${UNIT}" "ProtectSystem=full"
     assert_contains "${STUB_LOG}" "systemctl --user daemon-reload"
@@ -130,13 +130,13 @@ test_runit_install() {
     new_case
     stub runsvdir 0
     stub sv 0
-    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager runit "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager runit "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "runit"
     RUN="${XDG_CONFIG_HOME}/runit/service/kestrel/run"
     assert_file "${RUN}"
     [ -x "${RUN}" ] || fail "runit run script should be executable"
     assert_contains "${RUN}" "${HOME_DIR}/.local/bin/kestrel"
-    assert_contains "${RUN}" "--model-dir \"/models/kws\""
+    assert_contains "${RUN}" "--asr-model-dir \"/models/asr\""
     assert_file "${XDG_DATA_HOME}/kestrel/service/runit-start"
     assert_file "${XDG_CONFIG_HOME}/autostart/kestrel.desktop"
     assert_contains "${XDG_CONFIG_HOME}/autostart/kestrel.desktop" "runit-start"
@@ -146,7 +146,7 @@ test_openrc_install() {
     new_case
     stub rc-update 0
     stub rc-service 0
-    PATH="${BIN}:/usr/bin:/bin" install_service_manager openrc "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    PATH="${BIN}:/usr/bin:/bin" install_service_manager openrc "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "openrc"
     SCRIPT="${XDG_CONFIG_HOME}/rc/init.d/kestrel"
     assert_file "${SCRIPT}"
@@ -161,7 +161,7 @@ test_openrc_fallback() {
     new_case
     stub rc-update 1
     stub rc-service 1
-    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager openrc "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager openrc "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "autostart"
     assert_file "${XDG_CONFIG_HOME}/autostart/kestrel.desktop"
     assert_file "${XDG_DATA_HOME}/kestrel/service/autostart-run"
@@ -170,7 +170,7 @@ test_openrc_fallback() {
 test_dinit_install() {
     new_case
     stub dinitctl 0
-    PATH="${BIN}:/usr/bin:/bin" install_service_manager dinit "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    PATH="${BIN}:/usr/bin:/bin" install_service_manager dinit "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "dinit"
     SVC="${XDG_CONFIG_HOME}/dinit.d/kestrel"
     assert_file "${SVC}"
@@ -182,7 +182,7 @@ test_dinit_install() {
 
     new_case
     stub dinitctl 1
-    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager dinit "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager dinit "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "autostart"
     assert_contains "${STUB_LOG}" "dinitctl --user stop --ignore-unstarted kestrel"
 }
@@ -191,7 +191,7 @@ test_s6_install() {
     new_case
     stub s6-svscan 0
     stub s6-svc 0
-    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager s6 "${HOME_DIR}/.local/bin/kestrel" "/models/kws" "repo"
+    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager s6 "${HOME_DIR}/.local/bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "s6"
     RUN="${XDG_CONFIG_HOME}/s6/service/kestrel/run"
     assert_file "${RUN}"
@@ -203,13 +203,13 @@ test_s6_install() {
 
 test_autostart_install() {
     new_case
-    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager autostart "${HOME_DIR}/my bin/kestrel" "/models/kws" "repo"
+    KESTREL_SERVICE_NO_START=1 PATH="${BIN}:/usr/bin:/bin" install_service_manager autostart "${HOME_DIR}/my bin/kestrel" "/models/asr" "repo"
     assert_eq "${KESTREL_INSTALLED_MANAGER}" "autostart"
     HELPER="${XDG_DATA_HOME}/kestrel/service/autostart-run"
     DESKTOP="${XDG_CONFIG_HOME}/autostart/kestrel.desktop"
     assert_file "${HELPER}"
     assert_file "${DESKTOP}"
-    assert_contains "${HELPER}" "MODEL_DIR=/models/kws"
+    assert_contains "${HELPER}" "MODEL_DIR=/models/asr"
     assert_contains "${HELPER}" "sleep 3"
     assert_contains "${DESKTOP}" "[Desktop Entry]"
     assert_contains "${DESKTOP}" "autostart-run"

@@ -6,6 +6,9 @@ pub struct ScreenContext {
     pub text_path: str
     pub text: str
     pub ocr_available: bool
+    pub a11y_path: str
+    pub a11y_text: str
+    pub a11y_available: bool
 }
 
 pub fn state_dir() -> str needs { std.sys.Env } {
@@ -155,11 +158,26 @@ pub fn capture_screen_context() -> Result<ScreenContext, str> needs { std.sys.Ho
     } catch {
         std.sys.IoError { .. } => {},
     }
+    let a11y_path: str = std.path.join(dir, "atspi.txt")
+    let a11y_result: Result<str, str> = accessibility_snapshot()
+    let a11y_available: bool = a11y_result is .Ok(_)
+    let a11y_text: str = match a11y_result {
+        .Ok(value) => value.clone(),
+        .Err(_) => "".clone(),
+    }
+    try {
+        std.sys.write_text(a11y_path, a11y_text)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
     .Ok(ScreenContext {
         screenshot,
         text_path,
         text,
         ocr_available,
+        a11y_path,
+        a11y_text,
+        a11y_available,
     })
 }
 
@@ -213,6 +231,9 @@ pub fn run_screen_context() -> Result<(), str> needs { std.sys.Host } {
         }
     } else {
         std.sys.Stdio.write_out("(OCR skipped: tesseract is not installed)\n") catch { std.sys.IoError { .. } => () }
+    }
+    if context.a11y_available {
+        std.sys.Stdio.write_out("accessibility: ${context.a11y_path}\n") catch { std.sys.IoError { .. } => () }
     }
     .Ok(())
 }

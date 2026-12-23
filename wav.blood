@@ -1,4 +1,4 @@
-/// Offline WAV test mode: runs the wake/skill detector over a file followed by silence.
+/// Offline WAV test mode: feeds a WAV through the streaming ASR wake/skill pipeline.
 namespace kestrel
 
 @derive(Copy)
@@ -51,36 +51,33 @@ pub fn run_wav(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Are
         wave.close()
         return .Err("WAV file has an invalid sample rate")
     }
-    let tokens_path: str = model_file(cfg.model_dir, TOKENS_FILE)?
-    let vocab: Vec<str> = load_vocab(tokens_path)?
-    let wake_keywords: str = wake_keyword_line(cfg.wake_phrase.clone(), vocab.view_of())?
-    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
-    let command_keywords: str = skill_keyword_lines(skills.view_of())
-    let detector: Detector = match Detector.new(
-        cfg.model_dir, cfg.threshold, wave.sample_rate, wake_keywords, command_keywords,
-    ) {
-        .Ok(d) => d,
+    if !asr_model_available(cfg.asr_model_dir) {
+        wave.close()
+        return .Err("streaming ASR model not found in ${cfg.asr_model_dir}")
+    }
+    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
+    let asr: Asr = match Asr.new(cfg.asr_model_dir.clone()) {
+        .Ok(a) => a,
         .Err(e) => {
             wave.close()
             return .Err(e)
         },
     }
-    let result: Result<(), str> = run_wav_loop(cfg, wave, detector, skills.view_of())
-    detector.close()
+    let result: Result<(), str> = run_wav_loop(cfg, wave, asr, skills.view_of())
+    asr.close()
     wave.close()
     result
 }
 
-fn run_wav_loop(cfg: Config, wave: Wave, detector: Detector, skills: [Skill]) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
-    let _ = cfg
+fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
     let sample_rate: u32 = wave.sample_rate
-    let padding: u64 = sample_rate.to_u64() * 6u64
+    let padding: u64 = sample_rate.to_u64() * 2u64
     let total: u64 = wave.length.to_u64() + padding
     let chunk_buf: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
     let elapsed_ns: u64 = 0u64
     let listening_until_ns: u64 = 0u64
     let listening: bool = false
-    let wake_keyword: str = ""
+    let transcript: str = ""
     let offset: u64 = 0u64
     while offset < total {
         let end: u64 = if offset + AUDIO_CHUNK > total { total } else { offset + AUDIO_CHUNK }
@@ -97,34 +94,49 @@ fn run_wav_loop(cfg: Config, wave: Wave, detector: Detector, skills: [Skill]) ->
             i += 1u64
         }
         let samples: [f32] = chunk_buf[0..count]
+        let update: AsrUpdate = asr.accept(sample_rate, samples)
+        if !update.text.is_empty() { transcript = update.text.clone() }
 
+        if !listening {
+            if text_contains_phrase(transcript.clone(), cfg.wake_phrase.clone()) {
+                print_line("detected: ${cfg.wake_phrase} (listening)")
+                listening = true
+                listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
+            }
+        }
         if listening {
-            if detector.accept_command_keyword(sample_rate, samples) is .Some(keyword) {
-                match find_skill_by_keyword(skills, keyword) {
-                    .Some(index) => {
-                        print_line("detected: ${skills[index].name} (${skills[index].phrase})")
-                        return .Ok(())
-                    },
-                    .None => print_line("detected: unknown (${keyword})"),
+            if find_skill_in_text(skills, transcript.clone()) is .Some(index) {
+                print_line("detected: ${skills[index].name} (${skills[index].phrase})")
+                return .Ok(())
+            }
+            if update.endpoint {
+                let remainder: str = strip_leading_phrase(transcript.clone(), cfg.wake_phrase.clone())
+                if !remainder.trim().is_empty() {
+                    print_line("transcript: ${remainder}")
+                }
+                transcript = ""
+                asr.reset()
+                if elapsed_ns >= listening_until_ns || remainder.trim().is_empty() {
+                    print_line("no skill detected")
+                    return .Ok(())
                 }
             }
-        } else if detector.accept_wake(sample_rate, samples) is .Some(detection) {
-            print_line("detected: ${detection.keyword} (listening)")
-            wake_keyword = detection.keyword
-            listening = true
-            listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
-            detector.reset_command()
+        } else if update.endpoint {
+            transcript = ""
+            asr.reset()
         }
 
         elapsed_ns += (count * 1_000_000_000u64) / sample_rate.to_u64()
-
         if listening && elapsed_ns >= listening_until_ns {
-            print_line("detected: ${wake_keyword} (canceled after 5s)")
+            print_line("detected: ${cfg.wake_phrase} (canceled after 5s)")
             return .Ok(())
         }
         offset = end
     }
-
-    print_line("no keyword detected")
+    if !listening {
+        print_line("no trigger phrase detected")
+    } else {
+        print_line("no skill detected")
+    }
     .Ok(())
 }

@@ -1,6 +1,6 @@
-.TH KESTREL 1 "2026-12-23" "kestrel 0.1.0" "User Commands"
+.TH KESTREL 1 "2026-12-23" "kestrel 0.2.0" "User Commands"
 .SH NAME
-kestrel \- fast, local-first voice layer for Linux
+kestrel \- fast, local-first voice layer for Linux (X11 and Wayland)
 .SH SYNOPSIS
 .B kestrel
 [\fIOPTIONS\fR]
@@ -15,16 +15,21 @@ kestrel \- fast, local-first voice layer for Linux
 .I skills\fR | \fIscreen\-context\fR
 .br
 .B kestrel
-.I run\fR \fI"phrase"\fR [\fB\-\-dry\-run\fR] [\fIOPTIONS\fR]
+.I transcribe\fR \fIwav-file\fR
+.br
+.B kestrel
+.I run\fR \fI"text"\fR [\fIOPTIONS\fR]
 .br
 .B kestrel
 .I status\fR | \fIpause\fR | \fIresume\fR
 .SH DESCRIPTION
 .B kestrel
-listens locally for the wake phrase "Hey Kestrel", then listens for five
-seconds for a skill phrase. Built-in skills run deterministic local Linux
+listens locally for "Hey Kestrel", then transcribes speech with a 2026
+streaming sherpa-onnx ASR model. Built-in skills run deterministic local Linux
 actions without an LLM or network access. Custom skills map a phrase to a local
-shell command. Screen context is captured only on explicit request.
+shell command. An optional planner handles open-ended requests through a strict
+JSON action protocol. Screen, OCR and AT-SPI context are captured only on
+request.
 .SH OPTIONS
 .TP
 .B \-\-config \fIFILE\fR
@@ -33,8 +38,17 @@ Use \fIFILE\fR instead of the default configuration file.
 .B \-\-no-config
 Ignore configuration files.
 .TP
-.B \-\-model-dir \fIDIR\fR
-Directory containing the sherpa-onnx KWS model.
+.B \-\-asr-model-dir \fIDIR\fR
+Directory containing the streaming ASR model.
+.TP
+.B \-\-planner-command \fICMD\fR
+Optional planner command; receives KESTREL_TRANSCRIPT and prints JSON.
+.TP
+.B \-\-planner-screen-context
+Capture screenshot/OCR/AT-SPI context before planner calls.
+.TP
+.B \-\-planner-allow-shell
+Allow planner {"action":"shell"} requests (default off).
 .TP
 .B \-\-device \fINAME\fR
 Input device name (case-insensitive substring).
@@ -42,11 +56,8 @@ Input device name (case-insensitive substring).
 .B \-\-terminal \fINAME\fR
 Terminal emulator to use, or \fBauto\fR to clear a pin.
 .TP
-.B \-\-threshold \fI0-1\fR
-Wake-word confidence threshold (default 0.15).
-.TP
 .B \-\-energy-gate \fIRMS\fR
-Skip wake decoding below this RMS (0 disables, default 0.003).
+Skip ASR decoding below this RMS (0 disables, default 0.003).
 .TP
 .B \-\-cooldown \fISECS\fR
 Ignore repeated commands for this long (default 3).
@@ -64,7 +75,7 @@ Calibration duration in seconds (1\-30, default 3).
 List audio input devices and exit.
 .TP
 .B \-\-doctor
-Check model, microphone, skills, optional Linux tools and listener setup.
+Check ASR model, microphone, skills, X11/Wayland tools, AT-SPI and listener.
 .TP
 .B \-\-calibrate
 Measure room noise and suggest an energy gate.
@@ -73,8 +84,7 @@ Measure room noise and suggest an energy gate.
 List built-in and configured skill phrases.
 .TP
 .B \-\-screen-context
-Capture one screenshot, run local OCR if tesseract is installed, and print the
-text.
+Capture one screenshot, run local OCR and an AT-SPI snapshot, print OCR text.
 .TP
 .B \-\-status, \-\-pause, \-\-resume
 Query or control the running listener.
@@ -87,13 +97,16 @@ Print the version and exit.
 .SH SKILLS
 Built-in skills include open terminal, open browser, open files, lock screen,
 play/pause music, next/previous track, volume up/down, mute, take screenshot,
-what is on my screen, dictate, open hex, open opencode, continue opencode, stop
-opencode, and never mind.
+what is on my screen, next/previous/close window, dictate, open hex, open
+opencode, continue opencode, stop opencode, and never mind.
+.PP
+Natural templates: \fBfocus <window>\fR, \fBswitch to <window>\fR,
+\fBgo to <window>\fR, and \fBtype <text>\fR.
 .SH CONFIGURATION
 Default file: \fI~/.config/kestrel/config.toml\fR.
-Keys: \fBmodel_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBthreshold\fR,
-\fBenergy_gate\fR, \fBcooldown\fR, \fBwake_phrase\fR, \fByield_to_hex\fR,
-\fBdry_run\fR.
+Keys: \fBasr_model_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBenergy_gate\fR,
+\fBcooldown\fR, \fBwake_phrase\fR, \fByield_to_hex\fR, \fBdry_run\fR,
+\fBplanner_command\fR, \fBplanner_screen_context\fR, \fBplanner_allow_shell\fR.
 .PP
 Custom skills use \fB[[skills]]\fR sections:
 .PP
@@ -110,9 +123,9 @@ command = "helper \\"$KESTREL_SCREEN_TEXT\\""
 needs_screen = true
 .EE
 .PP
-With \fBneeds_screen = true\fR Kestrel captures one screenshot and OCRs it when
-the skill runs, exporting \fBKESTREL_SCREENSHOT\fR and
-\fBKESTREL_SCREEN_TEXT\fR.
+With \fBneeds_screen = true\fR Kestrel captures one screenshot, OCR and an
+AT-SPI snapshot when the skill runs, exporting \fBKESTREL_SCREENSHOT\fR,
+\fBKESTREL_SCREEN_TEXT\fR and \fBKESTREL_ACCESSIBILITY_TEXT\fR.
 .SH ENVIRONMENT
 .TP
 .B KESTREL_CONFIG
@@ -127,6 +140,9 @@ Preferred terminal emulator.
 .B KESTREL_STATE_DIR
 Override the state directory for screen context and logs.
 .TP
+.B KESTREL_SERVICE_MANAGER
+Installer service-manager override.
+.TP
 .B XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME
 Standard XDG base directories.
 .SH FILES
@@ -140,8 +156,15 @@ Most recent on-demand screenshot.
 .I ~/.local/state/kestrel/screen-context/screen.txt
 Most recent OCR text.
 .TP
+.I ~/.local/state/kestrel/screen-context/atspi.txt
+Most recent AT-SPI accessibility snapshot.
+.TP
 .I ~/.local/state/kestrel/kestrel.log
 Log for non-systemd services.
+.SH DESKTOP SUPPORT
+Wayland: grim/gnome-screenshot/spectacle, wl-copy, wtype/ydotool, swaymsg,
+hyprctl or kdotool. X11: scrot/maim/import/gnome-screenshot, xclip, xdotool,
+wmctrl. Accessibility: AT-SPI over D-Bus via busctl or gdbus.
 .SH SERVICE MANAGERS
 The installer detects systemd, runit, OpenRC (0.60+ user services), dinit, s6,
 or SysVinit (root), and falls back to an XDG autostart entry. Set

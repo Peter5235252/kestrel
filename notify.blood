@@ -6,13 +6,27 @@ pub struct ListeningNotice {
     pub remaining: i32
     pub next_update_ns: u64
     pub notification_id: str
+    pub transcript: str
+    pub transcript_next_ns: u64
 }
 
 pub fn listening_body(remaining: i32) -> str {
     "I'm listening... ${remaining}\nSay open terminal, lock screen, what's on my screen, take screenshot,\nplay music, dictate, or never mind. No command cancels.".clone()
 }
 
+pub fn listening_body_for(remaining: i32, transcript: str) -> str {
+    if transcript.is_empty() {
+        listening_body(remaining)
+    } else {
+        "Listening... ${remaining}\n${transcript}".clone()
+    }
+}
+
 pub fn listening_args(remaining: i32, notification_id: str) -> Vec<str> {
+    listening_args_with_transcript(remaining, notification_id, "")
+}
+
+pub fn listening_args_with_transcript(remaining: i32, notification_id: str, transcript: str) -> Vec<str> {
     let args: Vec<str> = Vec.with_capacity(10u64)
     args.push("--app-name=kestrel".clone())
     args.push("--urgency=normal".clone())
@@ -23,12 +37,12 @@ pub fn listening_args(remaining: i32, notification_id: str) -> Vec<str> {
         args.push(notification_id.clone())
     }
     args.push("Kestrel".clone())
-    args.push(listening_body(remaining))
+    args.push(listening_body_for(remaining, transcript))
     args
 }
 
 fn show_countdown(mut notice: ListeningNotice, remaining: i32) needs { std.sys.Host } {
-    let args: Vec<str> = listening_args(remaining, notice.notification_id)
+    let args: Vec<str> = listening_args_with_transcript(remaining, notice.notification_id, notice.transcript.clone())
     let cmd: std.sys.Command = std.sys.command("notify-send")
     for arg in args.view_of() {
         std.sys.arg(mut cmd, arg)
@@ -68,6 +82,8 @@ pub fn ListeningNotice.start(seconds: i32) -> ListeningNotice needs { std.sys.Ho
         remaining: seconds,
         next_update_ns: 0u64,
         notification_id: "",
+        transcript: "",
+        transcript_next_ns: 0u64,
     }
     if seconds <= 0 {
         notice.active = false
@@ -94,9 +110,20 @@ pub fn ListeningNotice.tick(mut notice: ListeningNotice, now_ns: u64) needs { st
     }
 }
 
+pub fn ListeningNotice.update_transcript(mut notice: ListeningNotice, text: str, now_ns: u64) needs { std.sys.Host } {
+    if !notice.active || text == notice.transcript || now_ns < notice.transcript_next_ns {
+        return
+    }
+    notice.transcript = text.clone()
+    let shown_remaining: i32 = if notice.remaining < 1 { 1 } else { notice.remaining }
+    show_countdown(mut notice, shown_remaining)
+    notice.transcript_next_ns = now_ns + 250_000_000u64
+}
+
 pub fn ListeningNotice.cancel(mut notice: ListeningNotice) {
     notice.active = false
     notice.remaining = 0
+    notice.transcript = ""
 }
 
 /// Shows a short summary notification (used by the spoken "status" command).

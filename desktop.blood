@@ -1,0 +1,447 @@
+/// Linux desktop adapters for X11 and Wayland:
+/// window focus/cycle/close, text injection, and AT-SPI accessibility context.
+namespace kestrel
+
+pub fn wayland_active() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("WAYLAND_DISPLAY") {
+        .Some(v) => !v.is_empty(),
+        .None => false,
+    }
+}
+
+pub fn x11_active() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("DISPLAY") {
+        .Some(v) => !v.is_empty(),
+        .None => false,
+    }
+}
+
+pub fn session_type() -> str needs { std.sys.Env } {
+    if wayland_active() {
+        if x11_active() { "wayland+xwayland".clone() } else { "wayland".clone() }
+    } else if x11_active() {
+        "x11".clone()
+    } else {
+        "unknown".clone()
+    }
+}
+
+fn has_tool(name: str) -> bool needs { std.sys.Host } {
+    std.sys.which(name, std.sys.WhichMode.AllowScripts) is .Some(_)
+}
+
+fn quote_escape(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let c: u8 = value.byte(i)
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+        }
+        out.push_byte(c)
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn tool_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(items.len())
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+/// Focuses a window whose title/app matches `query` using the active desktop backend.
+pub fn window_focus(query: str) -> Result<(), str> needs { std.sys.Host } {
+    let target: str = query.trim()
+    if target.is_empty() { return .Err("window focus needs a non-empty title or app name") }
+    let escaped: str = quote_escape(target)
+    let last_error: str = ""
+
+    if has_tool("swaymsg") {
+        let commands: [str; 2] = [
+            "[title=\"${escaped}\"] focus",
+            "[app_id=\"${escaped}\"] focus",
+        ]
+        for command in commands {
+            let command_text: str = command.clone()
+            match run_tool("swaymsg", [command_text], "sway focus") {
+                .Ok(()) => return .Ok(()),
+                .Err(e) => last_error = e,
+            }
+        }
+    }
+    if has_tool("hyprctl") {
+        let commands: [str; 2] = ["title:${escaped}", "class:${escaped}"]
+        for command in commands {
+            let command_text: str = command.clone()
+            match run_tool("hyprctl", ["dispatch", "focuswindow", command_text], "hyprland focus") {
+                .Ok(()) => return .Ok(()),
+                .Err(e) => last_error = e,
+            }
+        }
+    }
+    if has_tool("kdotool") {
+        match run_tool("kdotool", ["search", "--name", target.clone(), "windowactivate"], "kdotool focus") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("wmctrl") {
+        match run_tool("wmctrl", ["-a", target.clone()], "wmctrl focus") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("xdotool") {
+        match run_tool("xdotool", ["search", "--name", target.clone(), "windowactivate"], "xdotool focus") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if last_error.is_empty() {
+        .Err("no window manager adapter found for ${session_type()} (install swaymsg/hyprctl/kdotool for Wayland, or wmctrl/xdotool for X11)")
+    } else {
+        .Err("could not focus window \"${target}\": ${last_error}")
+    }
+}
+
+pub fn window_cycle(next: bool) -> Result<(), str> needs { std.sys.Host } {
+    let direction: str = if next { "next".clone() } else { "prev".clone() }
+    let last_error: str = ""
+    if has_tool("swaymsg") {
+        match run_tool("swaymsg", ["focus", direction.clone()], "sway focus") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("hyprctl") {
+        let args: [str; 3] = if next {
+            ["dispatch", "cyclenext", ""]
+        } else {
+            ["dispatch", "cyclenext", "prev"]
+        }
+        // Empty third arg would be passed to hyprctl; use two args for next.
+        if next {
+            match run_tool("hyprctl", ["dispatch", "cyclenext"], "hyprland cycle") {
+                .Ok(()) => return .Ok(()),
+                .Err(e) => last_error = e,
+            }
+        } else {
+            match run_tool("hyprctl", args, "hyprland cycle") {
+                .Ok(()) => return .Ok(()),
+                .Err(e) => last_error = e,
+            }
+        }
+    }
+    if has_tool("kdotool") {
+        let key: str = if next { "alt+Tab" } else { "alt+shift+Tab" }
+        match run_tool("kdotool", ["key", key], "kdotool cycle") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("xdotool") && x11_active() {
+        let key: str = if next { "alt+Tab" } else { "alt+shift+Tab" }
+        match run_tool("xdotool", ["key", key], "xdotool cycle") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if last_error.is_empty() {
+        .Err("no window-cycling adapter found for ${session_type()} (install swaymsg/hyprctl/kdotool for Wayland, or xdotool for X11)")
+    } else {
+        .Err("could not cycle windows: ${last_error}")
+    }
+}
+
+pub fn window_close_active() -> Result<(), str> needs { std.sys.Host } {
+    let last_error: str = ""
+    if has_tool("swaymsg") {
+        match run_tool("swaymsg", ["kill"], "sway close") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("hyprctl") {
+        match run_tool("hyprctl", ["dispatch", "killactive"], "hyprland close") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("kdotool") {
+        match run_tool("kdotool", ["getactivewindow", "windowclose"], "kdotool close") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("xdotool") && x11_active() {
+        match run_tool("xdotool", ["key", "alt+F4"], "xdotool close") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("wmctrl") {
+        match run_tool("wmctrl", ["-c", ":ACTIVE:"], "wmctrl close") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if last_error.is_empty() {
+        .Err("no window-close adapter found for ${session_type()}")
+    } else {
+        .Err("could not close active window: ${last_error}")
+    }
+}
+
+/// Types text into the focused window (Wayland: wtype/ydotool, X11: xdotool).
+pub fn type_text(text: str) -> Result<(), str> needs { std.sys.Host } {
+    if text.is_empty() { return .Ok(()) }
+    let last_error: str = ""
+    if has_tool("wtype") && wayland_active() {
+        match run_tool("wtype", ["--", text.clone()], "wtype") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("xdotool") && x11_active() {
+        match run_tool("xdotool", ["type", "--", text.clone()], "xdotool type") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if has_tool("ydotool") {
+        match run_tool("ydotool", ["type", text.clone()], "ydotool type") {
+            .Ok(()) => return .Ok(()),
+            .Err(e) => last_error = e,
+        }
+    }
+    if last_error.is_empty() {
+        .Err("no text-injection tool found for ${session_type()} (install wtype for Wayland, or xdotool/ydotool)")
+    } else {
+        .Err("could not type text: ${last_error}")
+    }
+}
+
+// ---- AT-SPI accessibility adapter --------------------------------------------------
+
+pub struct A11yRef {
+    pub service: str
+    pub path: str
+    pub depth: u64
+}
+
+fn run_capture(program: str, args: [str], timeout_ns: u64) -> Result<std.sys.Output, str> needs { std.sys.Host } {
+    let resolved: str = match std.sys.which(program, std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return .Err("${program} was not found in PATH"),
+    }
+    let cmd: std.sys.Command = std.sys.command(resolved)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    match run_res {
+        .Ok(output) => .Ok(output),
+        .Err(e) => .Err("could not run ${program}: ${std.text.show(e)}"),
+    }
+}
+
+fn desktop_exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn extract_quoted(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < text.len() {
+        let c: u8 = text.byte(i)
+        if c == '"' || c == '\'' {
+            let quote: u8 = c
+            i += 1u64
+            let value: std.bytes.Bytes = std.bytes.Bytes.new()
+            while i < text.len() {
+                let b: u8 = text.byte(i)
+                if b == '\\' && i + 1u64 < text.len() {
+                    i += 1u64
+                    value.push_byte(text.byte(i))
+                    i += 1u64
+                    continue
+                }
+                if b == quote {
+                    i += 1u64
+                    break
+                }
+                value.push_byte(b)
+                i += 1u64
+            }
+            let s: str = try { value.to_str()? } catch { std.Malformed { .. } => "" }
+            if !s.is_empty() { out.push(s) }
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn a11y_backend() -> str needs { std.sys.Host } {
+    if has_tool("busctl") { "busctl".clone() }
+    else if has_tool("gdbus") { "gdbus".clone() }
+    else { "".clone() }
+}
+
+fn a11y_address() -> Option<str> needs { std.sys.Host } {
+    let backend: str = a11y_backend()
+    if backend == "busctl" {
+        let output: std.sys.Output = match run_capture("busctl", ["--user", "call", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress"], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+        if !desktop_exit_ok(output.status) { return .None }
+        let values: Vec<str> = extract_quoted(output.stdout)
+        if values.len() > 0u64 { return .Some(values[0].clone()) }
+        .None
+    } else if backend == "gdbus" {
+        let output: std.sys.Output = match run_capture("gdbus", ["call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus", "--method", "org.a11y.Bus.GetAddress"], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+        if !desktop_exit_ok(output.status) { return .None }
+        let values: Vec<str> = extract_quoted(output.stdout)
+        if values.len() > 0u64 { return .Some(values[0].clone()) }
+        .None
+    } else {
+        .None
+    }
+}
+
+pub fn accessibility_available() -> bool needs { std.sys.Host } {
+    a11y_address() is .Some(_)
+}
+
+fn a11y_children(addr: str, service: str, path: str) -> Result<Vec<A11yRef>, str> needs { std.sys.Host } {
+    let backend: str = a11y_backend()
+    let output: std.sys.Output = if backend == "busctl" {
+        let address_arg: str = "--address=${addr}"
+        run_capture("busctl", [address_arg, "call", service.clone(), path.clone(), "org.a11y.atspi.Accessible", "GetChildren"], 2_000_000_000u64)?
+    } else if backend == "gdbus" {
+        run_capture("gdbus", ["call", "--address", addr.clone(), "--dest", service.clone(), "--object-path", path.clone(), "--method", "org.a11y.atspi.Accessible.GetChildren"], 2_000_000_000u64)?
+    } else {
+        return .Err("neither busctl nor gdbus is installed")
+    }
+    if !desktop_exit_ok(output.status) {
+        return .Err("AT-SPI GetChildren failed")
+    }
+    let values: Vec<str> = extract_quoted(output.stdout)
+    let refs: Vec<A11yRef> = Vec.with_capacity(values.len() / 2u64)
+    let i: u64 = 0u64
+    while i + 1u64 < values.len() {
+        refs.push(A11yRef {
+            service: values[i].clone(),
+            path: values[i + 1u64].clone(),
+            depth: 0u64,
+        })
+        i += 2u64
+    }
+    .Ok(refs)
+}
+
+fn a11y_property(addr: str, service: str, path: str, name: str) -> Option<str> needs { std.sys.Host } {
+    let backend: str = a11y_backend()
+    let output: std.sys.Output = if backend == "busctl" {
+        let address_arg: str = "--address=${addr}"
+        match run_capture("busctl", [address_arg, "get-property", service.clone(), path.clone(), "org.a11y.atspi.Accessible", name.clone()], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+    } else if backend == "gdbus" {
+        match run_capture("gdbus", ["call", "--address", addr.clone(), "--dest", service.clone(), "--object-path", path.clone(), "--method", "org.freedesktop.DBus.Properties.Get", "org.a11y.atspi.Accessible", name.clone()], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+    } else {
+        return .None
+    }
+    if !desktop_exit_ok(output.status) { return .None }
+    let values: Vec<str> = extract_quoted(output.stdout)
+    if values.len() > 0u64 { return .Some(values[0].clone()) }
+    .None
+}
+
+fn a11y_role(addr: str, service: str, path: str) -> Option<str> needs { std.sys.Host } {
+    let backend: str = a11y_backend()
+    let output: std.sys.Output = if backend == "busctl" {
+        let address_arg: str = "--address=${addr}"
+        match run_capture("busctl", [address_arg, "call", service.clone(), path.clone(), "org.a11y.atspi.Accessible", "GetRoleName"], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+    } else if backend == "gdbus" {
+        match run_capture("gdbus", ["call", "--address", addr.clone(), "--dest", service.clone(), "--object-path", path.clone(), "--method", "org.a11y.atspi.Accessible.GetRoleName"], 2_000_000_000u64) {
+            .Ok(o) => o,
+            .Err(_) => return .None,
+        }
+    } else {
+        return .None
+    }
+    if !desktop_exit_ok(output.status) { return .None }
+    let values: Vec<str> = extract_quoted(output.stdout)
+    if values.len() > 0u64 { return .Some(values[0].clone()) }
+    .None
+}
+
+/// Builds a compact text snapshot of accessible applications/windows (AT-SPI).
+pub fn accessibility_snapshot() -> Result<str, str> needs { std.sys.Host } {
+    let addr: str = match a11y_address() {
+        .Some(value) => value,
+        .None => return .Err("AT-SPI bus is unavailable (install/accessibility-enable at-spi2-core)"),
+    }
+    let refs: Vec<A11yRef> = a11y_children(addr.clone(), "org.a11y.atspi.Registry".clone(), "/org/a11y/atspi/accessible/root".clone())?
+    let out: str = ""
+    let i: u64 = 0u64
+    let processed: u64 = 0u64
+    while i < refs.len() && processed < 32u64 {
+        let service: str = refs[i].service.clone()
+        let path: str = refs[i].path.clone()
+        let depth: u64 = refs[i].depth
+        let name: str = a11y_property(addr.clone(), service.clone(), path.clone(), "Name".clone()) ?? ""
+        let role: str = a11y_role(addr.clone(), service.clone(), path.clone()) ?? ""
+        if !name.is_empty() || !role.is_empty() {
+            for _ in 0..depth {
+                out.push("  ")
+            }
+            out.push("- ")
+            if !name.is_empty() {
+                out.push("\"${name}\" ")
+            }
+            out.push("(${role})\n")
+        }
+        if depth < 2u64 && refs.len() < 60u64 {
+            match a11y_children(addr.clone(), service, path) {
+                .Ok(children) => {
+                    let limit: u64 = if children.len() > 10u64 { 10u64 } else { children.len() }
+                    for j in 0..limit {
+                        refs.push(A11yRef {
+                            service: children[j].service.clone(),
+                            path: children[j].path.clone(),
+                            depth: depth + 1u64,
+                        })
+                    }
+                },
+                .Err(_) => {},
+            }
+        }
+        i += 1u64
+        processed += 1u64
+    }
+    if out.is_empty() {
+        .Ok("(no accessible applications reported; enable accessibility for your apps)\n".clone())
+    } else {
+        .Ok(out)
+    }
+}

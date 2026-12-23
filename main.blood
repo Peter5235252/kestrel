@@ -15,7 +15,7 @@ pub fn ListenerState.new() -> ListenerState {
     ListenerState {
         active: false,
         until_ns: 0u64,
-        notice: ListeningNotice { active: false, remaining: 0, next_update_ns: 0u64, notification_id: "" },
+        notice: ListeningNotice { active: false, remaining: 0, next_update_ns: 0u64, notification_id: "", transcript: "", transcript_next_ns: 0u64 },
     }
 }
 
@@ -29,20 +29,15 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
     if !cfg.wav.is_empty() {
         return run_wav(cfg)
     }
+    if !asr_model_available(cfg.asr_model_dir) {
+        return .Err("streaming ASR model not found in ${cfg.asr_model_dir}\nRun install.sh to download the 2026 streaming ASR model.")
+    }
+    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
 
-    let tokens_path: str = model_file(cfg.model_dir, TOKENS_FILE)?
-    let vocab: Vec<str> = load_vocab(tokens_path)?
-    let wake_keywords: str = wake_keyword_line(cfg.wake_phrase.clone(), vocab.view_of())?
-    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
-    let command_keywords: str = skill_keyword_lines(skills.view_of())
-
-    logf("loading wake-word model from ${cfg.model_dir}")
+    logf("loading streaming ASR model from ${cfg.asr_model_dir}")
     let capture: Capture = open_capture(cfg.device)?
-    let detector_res: Result<Detector, str> = Detector.new(
-        cfg.model_dir, cfg.threshold, capture.sample_rate, wake_keywords, command_keywords,
-    )
-    let detector: Detector = match detector_res {
-        .Ok(d) => d,
+    let asr: Asr = match Asr.new(cfg.asr_model_dir.clone()) {
+        .Ok(a) => a,
         .Err(e) => {
             capture.close()
             return .Err(e)
@@ -54,8 +49,7 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
     } else {
         "off".clone()
     }
-    let threshold_text: str = std.text.fmt_f64_fixed(cfg.threshold.to_f64(), 2)
-    logf("ready | device: ${capture.device_name} | input: ${capture.sample_rate.to_u64()} Hz | threshold: ${threshold_text} | gate: ${gate_status} | ${skills.len()} skill(s) | wake phrase: \"${cfg.wake_phrase}\"")
+    logf("ready | device: ${capture.device_name} | input: ${capture.sample_rate.to_u64()} Hz | gate: ${gate_status} | ${skills.len()} skill(s) | wake phrase: \"${cfg.wake_phrase}\"")
 
     let runtime: str = runtime_dir()
     match write_pid_in(runtime) {
@@ -72,6 +66,7 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
     let sample_rate: u32 = capture.sample_rate
     let paused: bool = false
     let next_control_ns: u64 = 0u64
+    let transcript: str = ""
 
     while true {
         let now: u64 = std.sys.Clock.now()
@@ -82,18 +77,20 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
                     if !paused {
                         paused = true
                         state.finish()
-                        detector.reset_all()
+                        asr.reset()
                         gate.reset()
                         capture.drain()
+                        transcript = ""
                         logf("paused; wake-word detection is off")
                     }
                 },
                 .Running => {
                     if paused {
                         paused = false
-                        detector.reset_all()
+                        asr.reset()
                         gate.reset()
                         capture.drain()
+                        transcript = ""
                         logf("resumed; listening again")
                     }
                 },
@@ -109,36 +106,78 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
         if count > 0u64 {
             let chunk: [f32] = buffer[0..count]
             if state.active {
-                if detector.accept_command_keyword(sample_rate, chunk) is .Some(keyword) {
-                    match find_skill_by_keyword(skills.view_of(), keyword) {
-                        .Some(index) => {
-                            state.finish()
-                            logf("skill detected: ${skills[index].name} (${skills[index].phrase})")
-                            execute_skill_and_cooldown(skills.view_of(), index, cfg, detector, capture)
-                            continue
-                        },
-                        .None => logf("ignored unknown skill keyword: ${keyword}"),
+                let update: AsrUpdate = asr.accept(sample_rate, chunk)
+                if !update.text.is_empty() { transcript = update.text.clone() }
+                state.notice.update_transcript(transcript.clone(), now)
+                if find_skill_in_text(skills.view_of(), transcript) is .Some(index) {
+                    state.finish()
+                    asr.reset()
+                    logf("skill detected: ${skills[index].name} (${skills[index].phrase}) | transcript: ${transcript}")
+                    transcript = ""
+                    execute_skill_and_cooldown(skills.view_of(), index, cfg, asr, capture)
+                    continue
+                }
+                if update.endpoint {
+                    let remainder: str = strip_leading_phrase(transcript.clone(), cfg.wake_phrase.clone())
+                    let command: str = if remainder.trim().is_empty() { "".clone() } else { remainder }
+                    if !command.is_empty() {
+                        logf("transcript: ${command}")
+                        if !handle_unmatched(cfg, skills.view_of(), command.clone()) {
+                            logf("no skill or planner handled: ${command}")
+                        }
                     }
+                    state.finish()
+                    asr.reset()
+                    transcript = ""
+                    continue
                 }
             } else {
                 let (action, samples): (GateAction, Vec<f32>) = gate.filter(chunk)
                 match action {
-                    .Skip => {},
-                    .Deactivate => detector.reset_wake(),
+                    .Skip => {
+                        if !transcript.is_empty() {
+                            asr.reset()
+                            transcript = ""
+                        }
+                    },
+                    .Deactivate => {
+                        asr.reset()
+                        transcript = ""
+                    },
                     .Feed => {
-                        if detector.accept_wake(sample_rate, samples.view_of()) is .Some(detection) {
+                        let update: AsrUpdate = asr.accept(sample_rate, samples.view_of())
+                        if !update.text.is_empty() { transcript = update.text.clone() }
+                        if text_contains_phrase(transcript.clone(), cfg.wake_phrase.clone()) {
                             if cfg.yield_to_hex && hex_is_recording() {
                                 logf("Hex is recording; ignoring wake phrase")
                                 gate.reset()
-                                detector.reset_all()
+                                asr.reset()
+                                transcript = ""
                             } else {
-                                logf("wake phrase detected: ${detection.keyword} | listening for 5 seconds")
+                                logf("wake phrase detected | transcript: ${transcript}")
+                                if find_skill_in_text(skills.view_of(), transcript) is .Some(index) {
+                                    logf("skill detected: ${skills[index].name} (${skills[index].phrase})")
+                                    gate.reset()
+                                    asr.reset()
+                                    transcript = ""
+                                    execute_skill_and_cooldown(skills.view_of(), index, cfg, asr, capture)
+                                    continue
+                                }
                                 state.active = true
                                 state.until_ns = now + LISTEN_WINDOW_NS
                                 state.notice = ListeningNotice.start(5)
-                                detector.reset_command()
+                                if update.endpoint {
+                                    asr.reset()
+                                    transcript = ""
+                                } else {
+                                    state.notice.update_transcript(transcript.clone(), now)
+                                }
                                 gate.reset()
                             }
+                        } else if update.endpoint {
+                            asr.reset()
+                            transcript = ""
+                            gate.reset()
                         }
                     },
                 }
@@ -148,8 +187,17 @@ pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, 
         state.notice.tick(now)
 
         if state.active && now >= state.until_ns {
+            let remainder: str = strip_leading_phrase(transcript.clone(), cfg.wake_phrase.clone())
+            let command: str = if remainder.trim().is_empty() { "".clone() } else { remainder }
+            if !command.is_empty() {
+                logf("transcript: ${command}")
+                if !handle_unmatched(cfg, skills.view_of(), command.clone()) {
+                    logf("no skill or planner handled: ${command}")
+                }
+            }
             state.finish()
-            detector.reset_command()
+            asr.reset()
+            transcript = ""
             logf("no skill within 5 seconds; canceled")
             continue
         }
@@ -166,11 +214,11 @@ fn execute_skill_and_cooldown(
     skills: [Skill],
     index: u64,
     cfg: Config,
-    detector: Detector,
+    asr: Asr,
     capture: Capture,
 ) needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
     let cooldown_ns: u64 = execute_skill(skills, index, cfg)
-    detector.reset_all()
+    asr.reset()
     capture.drain()
     if cooldown_ns > 0u64 {
         std.time.sleep(std.time.nanos(cooldown_ns))
@@ -268,7 +316,7 @@ fn screen_context_action(cfg: Config) needs { std.sys.Host } {
     match take_screen_context(true) {
         .Ok(context) => {
             if context.ocr_available {
-                logf("screen context ready: ${context.screenshot} | ${context.text.len()} chars OCR | ${context.text_path}")
+                logf("screen context ready: ${context.screenshot} | ${context.text.len()} chars OCR | ${context.a11y_text.len()} chars accessibility | ${context.text_path}")
                 send_summary("Kestrel Screen Context", "${context.text.len()} OCR chars copied to clipboard")
             } else {
                 logf("screen captured: ${context.screenshot} (install tesseract for OCR)")
@@ -391,6 +439,30 @@ fn execute_skill(skills: [Skill], index: u64, cfg: Config) -> u64 needs { std.sy
             screen_context_action(cfg)
             QUICK_COOLDOWN_NS
         },
+        .WindowNext => {
+            if cfg.dry_run {
+                logf("dry run: would focus the next window")
+            } else {
+                log_tool_result("next window", window_cycle(true))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .WindowPrevious => {
+            if cfg.dry_run {
+                logf("dry run: would focus the previous window")
+            } else {
+                log_tool_result("previous window", window_cycle(false))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .WindowClose => {
+            if cfg.dry_run {
+                logf("dry run: would close the active window")
+            } else {
+                log_tool_result("close window", window_close_active())
+            }
+            QUICK_COOLDOWN_NS
+        },
         .Dictate => {
             dictate(cfg)
             cfg.cooldown_ns
@@ -429,7 +501,7 @@ fn owned_cmd_args(items: [str]) -> Vec<str> {
 }
 
 pub fn list_skills(cfg: Config) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio } {
-    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
+    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
     for skill in skills.view_of() {
         let extra: str = if skill.action is .Shell {
             if skill.needs_screen { " [custom, screen context]" } else { " [custom]" }
@@ -442,14 +514,20 @@ pub fn list_skills(cfg: Config) -> Result<(), str> needs { std.sys.Fs, std.sys.S
 }
 
 pub fn run_text(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi, std.sys.Fs } {
-    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
+    let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
     match find_skill_by_phrase(skills.view_of(), cfg.run_text.clone()) {
         .Some(index) => {
             logf("skill: ${skills[index].name} (${skills[index].phrase})")
             let _ = execute_skill(skills.view_of(), index, cfg)
             .Ok(())
         },
-        .None => .Err("unknown skill phrase: \"${cfg.run_text}\". Try `kestrel --list-skills`."),
+        .None => {
+            if handle_unmatched(cfg, skills.view_of(), cfg.run_text.clone()) {
+                .Ok(())
+            } else {
+                .Err("unknown skill phrase: \"${cfg.run_text}\". Try `kestrel --list-skills`.")
+            }
+        },
     }
 }
 
@@ -553,6 +631,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
             },
             .RunText => {
                 match run_text(parsed.config) {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .Transcribe => {
+                match run_transcribe(parsed.config.asr_model_dir, parsed.config.run_text) {
                     .Ok(()) => 0u8,
                     .Err(error) => {
                         std.sys.Stdio.eprintln("error: ${error}")

@@ -1,0 +1,12 @@
+namespace kestrel
+
+test "HUD body shows live transcript while listening" {
+    assert listening_body_for(4, "") == listening_body(4)
+    let body: str = listening_body_for(4, "open terminal")
+    assert body.contains("Listening... 4")
+    assert body.contains("open terminal")
+    let args: Vec<str> = listening_args_with_transcript(3, "42", "what is on my screen")
+    assert args.contains("--replace-id")
+    assert args.contains("42")
+    assert args[args.len() - 1u64].contains("what is on my screen")
+}
