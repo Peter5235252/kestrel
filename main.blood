@@ -1,0 +1,574 @@
+/// Kestrel: fast, local-first voice layer for Linux.
+namespace kestrel
+
+pub const LISTEN_WINDOW_NS: u64 = 5_000_000_000u64
+pub const QUICK_COOLDOWN_NS: u64 = 1_000_000_000u64
+pub const AUDIO_CHUNK: u64 = 1600u64
+
+pub struct ListenerState {
+    pub active: bool
+    pub until_ns: u64
+    pub notice: ListeningNotice,
+}
+
+pub fn ListenerState.new() -> ListenerState {
+    ListenerState {
+        active: false,
+        until_ns: 0u64,
+        notice: ListeningNotice { active: false, remaining: 0, next_update_ns: 0u64, notification_id: "" },
+    }
+}
+
+pub fn ListenerState.finish(mut l: ListenerState) {
+    l.notice.cancel()
+    l.active = false
+    l.until_ns = 0u64
+}
+
+pub fn run(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
+    if !cfg.wav.is_empty() {
+        return run_wav(cfg)
+    }
+
+    let tokens_path: str = model_file(cfg.model_dir, TOKENS_FILE)?
+    let vocab: Vec<str> = load_vocab(tokens_path)?
+    let wake_keywords: str = wake_keyword_line(cfg.wake_phrase.clone(), vocab.view_of())?
+    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
+    let command_keywords: str = skill_keyword_lines(skills.view_of())
+
+    logf("loading wake-word model from ${cfg.model_dir}")
+    let capture: Capture = open_capture(cfg.device)?
+    let detector_res: Result<Detector, str> = Detector.new(
+        cfg.model_dir, cfg.threshold, capture.sample_rate, wake_keywords, command_keywords,
+    )
+    let detector: Detector = match detector_res {
+        .Ok(d) => d,
+        .Err(e) => {
+            capture.close()
+            return .Err(e)
+        },
+    }
+    let gate: WakeGate = WakeGate.new(capture.sample_rate, cfg.energy_gate)
+    let gate_status: str = if cfg.energy_gate > 0.0 {
+        std.text.fmt_f64_fixed(cfg.energy_gate.to_f64(), 3)
+    } else {
+        "off".clone()
+    }
+    let threshold_text: str = std.text.fmt_f64_fixed(cfg.threshold.to_f64(), 2)
+    logf("ready | device: ${capture.device_name} | input: ${capture.sample_rate.to_u64()} Hz | threshold: ${threshold_text} | gate: ${gate_status} | ${skills.len()} skill(s) | wake phrase: \"${cfg.wake_phrase}\"")
+
+    let runtime: str = runtime_dir()
+    match write_pid_in(runtime) {
+        .Ok(()) => {},
+        .Err(e) => logf("warning: ${e}"),
+    }
+    match write_state_in(runtime, .Running) {
+        .Ok(()) => {},
+        .Err(e) => logf("warning: ${e}"),
+    }
+
+    let buffer: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
+    let state: ListenerState = ListenerState.new()
+    let sample_rate: u32 = capture.sample_rate
+    let paused: bool = false
+    let next_control_ns: u64 = 0u64
+
+    while true {
+        let now: u64 = std.sys.Clock.now()
+        if now >= next_control_ns {
+            next_control_ns = now + 200_000_000u64
+            match read_state_in(runtime) {
+                .Paused => {
+                    if !paused {
+                        paused = true
+                        state.finish()
+                        detector.reset_all()
+                        gate.reset()
+                        capture.drain()
+                        logf("paused; wake-word detection is off")
+                    }
+                },
+                .Running => {
+                    if paused {
+                        paused = false
+                        detector.reset_all()
+                        gate.reset()
+                        capture.drain()
+                        logf("resumed; listening again")
+                    }
+                },
+            }
+        }
+        if paused {
+            reap_detached_children()
+            std.time.sleep(std.time.millis(50))
+            continue
+        }
+        let count: u64 = capture.read(mut buffer)
+
+        if count > 0u64 {
+            let chunk: [f32] = buffer[0..count]
+            if state.active {
+                if detector.accept_command_keyword(sample_rate, chunk) is .Some(keyword) {
+                    match find_skill_by_keyword(skills.view_of(), keyword) {
+                        .Some(index) => {
+                            state.finish()
+                            logf("skill detected: ${skills[index].name} (${skills[index].phrase})")
+                            execute_skill_and_cooldown(skills.view_of(), index, cfg, detector, capture)
+                            continue
+                        },
+                        .None => logf("ignored unknown skill keyword: ${keyword}"),
+                    }
+                }
+            } else {
+                let (action, samples): (GateAction, Vec<f32>) = gate.filter(chunk)
+                match action {
+                    .Skip => {},
+                    .Deactivate => detector.reset_wake(),
+                    .Feed => {
+                        if detector.accept_wake(sample_rate, samples.view_of()) is .Some(detection) {
+                            if cfg.yield_to_hex && hex_is_recording() {
+                                logf("Hex is recording; ignoring wake phrase")
+                                gate.reset()
+                                detector.reset_all()
+                            } else {
+                                logf("wake phrase detected: ${detection.keyword} | listening for 5 seconds")
+                                state.active = true
+                                state.until_ns = now + LISTEN_WINDOW_NS
+                                state.notice = ListeningNotice.start(5)
+                                detector.reset_command()
+                                gate.reset()
+                            }
+                        }
+                    },
+                }
+            }
+        }
+
+        state.notice.tick(now)
+
+        if state.active && now >= state.until_ns {
+            state.finish()
+            detector.reset_command()
+            logf("no skill within 5 seconds; canceled")
+            continue
+        }
+
+        if count == 0u64 {
+            reap_detached_children()
+            std.time.sleep(std.time.millis(10))
+        }
+    }
+    .Ok(())
+}
+
+fn execute_skill_and_cooldown(
+    skills: [Skill],
+    index: u64,
+    cfg: Config,
+    detector: Detector,
+    capture: Capture,
+) needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
+    let cooldown_ns: u64 = execute_skill(skills, index, cfg)
+    detector.reset_all()
+    capture.drain()
+    if cooldown_ns > 0u64 {
+        std.time.sleep(std.time.nanos(cooldown_ns))
+        capture.drain()
+    }
+}
+
+fn log_tool_result(label: str, result: Result<(), str>) needs { std.sys.Stdio } {
+    match result {
+        .Ok(()) => logf("${label}"),
+        .Err(e) => logf("${label} failed: ${e}"),
+    }
+}
+
+fn log_launch_result(label: str, result: Result<str, str>) needs { std.sys.Stdio } {
+    match result {
+        .Ok(by) => logf("launched ${label} via ${by}"),
+        .Err(e) => logf("${label} failed: ${e}"),
+    }
+}
+
+fn launch_mode(mode: LaunchMode, cfg: Config) needs { std.sys.Host } {
+    let action: str = launch_action(mode)
+    if cfg.dry_run {
+        logf("dry run: would ${action}")
+        return
+    }
+    match launch(mode, cfg.terminal) {
+        .Ok(terminal) => logf("launched ${action} via ${terminal}"),
+        .Err(e) => logf("${e}"),
+    }
+}
+
+fn stop_sessions(cfg: Config) needs { std.sys.Host } {
+    if cfg.dry_run {
+        logf("dry run: would interrupt active OpenCode sessions")
+        return
+    }
+    match stop_active_sessions() {
+        .Ok(report) => {
+            if report.active == 0u64 {
+                logf("stop: no active OpenCode response")
+                return
+            }
+            logf("stop: interrupted ${report.interrupted}/${report.active} active session(s)")
+            for e in report.errors.view_of() {
+                logf("stop: ${e}")
+            }
+        },
+        .Err(e) => logf("stop failed: ${e}"),
+    }
+}
+
+fn dictate(cfg: Config) needs { std.sys.Host } {
+    if cfg.dry_run {
+        logf("dry run: would toggle Hex dictation")
+        return
+    }
+    match toggle_hex_dictation() {
+        .Ok(message) => logf("dictate: ${message}"),
+        .Err(e) => logf("dictate failed: ${e}"),
+    }
+}
+
+fn open_hex_action(cfg: Config) needs { std.sys.Host } {
+    if cfg.dry_run {
+        logf("dry run: would open Hex")
+        return
+    }
+    match open_hex() {
+        .Ok(name) => logf("launched open Hex via ${name}"),
+        .Err(e) => logf("open Hex failed: ${e}"),
+    }
+}
+
+fn take_screenshot_action(cfg: Config) needs { std.sys.Host } {
+    if cfg.dry_run {
+        logf("dry run: would capture a screenshot")
+        return
+    }
+    match take_screenshot() {
+        .Ok(path) => {
+            logf("screenshot saved: ${path}")
+            send_summary("Kestrel Screenshot", path)
+        },
+        .Err(e) => logf("screenshot failed: ${e}"),
+    }
+}
+
+fn screen_context_action(cfg: Config) needs { std.sys.Host } {
+    if cfg.dry_run {
+        logf("dry run: would capture the screen and OCR it")
+        return
+    }
+    match take_screen_context(true) {
+        .Ok(context) => {
+            if context.ocr_available {
+                logf("screen context ready: ${context.screenshot} | ${context.text.len()} chars OCR | ${context.text_path}")
+                send_summary("Kestrel Screen Context", "${context.text.len()} OCR chars copied to clipboard")
+            } else {
+                logf("screen captured: ${context.screenshot} (install tesseract for OCR)")
+                send_summary("Kestrel Screen Context", "Screenshot saved; install tesseract for OCR")
+            }
+        },
+        .Err(e) => logf("screen context failed: ${e}"),
+    }
+}
+
+fn execute_shell_skill(skill: Skill, cfg: Config) needs { std.sys.Host } {
+    let phrase: str = skill.phrase.clone()
+    let command: str = skill.command.clone()
+    if cfg.dry_run {
+        let screen_note: str = if skill.needs_screen { " (with on-demand screen context)" } else { "" }
+        logf("dry run: would run skill \"${phrase}\"${screen_note}: ${command}")
+        return
+    }
+    let run_command: str = command.clone()
+    if skill.needs_screen {
+        match take_screen_context(false) {
+            .Ok(context) => {
+                logf("screen context for \"${phrase}\": ${context.screenshot}")
+                let prefix: str = "KESTREL_SCREEN_TEXT=${shell_quote(context.text_path)}; KESTREL_SCREENSHOT=${shell_quote(context.screenshot)}; export KESTREL_SCREEN_TEXT KESTREL_SCREENSHOT; "
+                run_command = "${prefix}${command}"
+            },
+            .Err(e) => logf("screen context failed: ${e}"),
+        }
+    }
+    match spawn_detached("/bin/sh", owned_cmd_args(["-c", run_command]), home_dir()) {
+        .Ok(_) => logf("ran skill \"${phrase}\""),
+        .Err(e) => logf("skill \"${phrase}\" failed: ${std.text.show(e)}"),
+    }
+}
+
+fn execute_skill(skills: [Skill], index: u64, cfg: Config) -> u64 needs { std.sys.Host } {
+    let action: SkillAction = skills[index].action
+    match action {
+        .Terminal => {
+            launch_mode(.Shell, cfg)
+            cfg.cooldown_ns
+        },
+        .Browser => {
+            if cfg.dry_run {
+                logf("dry run: would open the default browser")
+            } else {
+                log_launch_result("browser", launch_default_browser())
+            }
+            cfg.cooldown_ns
+        },
+        .Files => {
+            if cfg.dry_run {
+                logf("dry run: would open the file manager at ${home_dir()}")
+            } else {
+                log_launch_result("file manager", launch_with_xdg(home_dir(), "file manager"))
+            }
+            cfg.cooldown_ns
+        },
+        .Lock => {
+            if cfg.dry_run {
+                logf("dry run: would lock the screen")
+            } else {
+                log_launch_result("screen lock", lock_screen())
+            }
+            cfg.cooldown_ns
+        },
+        .MediaPlayPause => {
+            if cfg.dry_run {
+                logf("dry run: would toggle media playback")
+            } else {
+                log_tool_result("media play/pause", media_control("play-pause"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .MediaNext => {
+            if cfg.dry_run {
+                logf("dry run: would play the next track")
+            } else {
+                log_tool_result("media next", media_control("next"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .MediaPrevious => {
+            if cfg.dry_run {
+                logf("dry run: would play the previous track")
+            } else {
+                log_tool_result("media previous", media_control("previous"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .VolumeUp => {
+            if cfg.dry_run {
+                logf("dry run: would raise the volume")
+            } else {
+                log_tool_result("volume up", volume_control("up"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .VolumeDown => {
+            if cfg.dry_run {
+                logf("dry run: would lower the volume")
+            } else {
+                log_tool_result("volume down", volume_control("down"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .VolumeMute => {
+            if cfg.dry_run {
+                logf("dry run: would toggle mute")
+            } else {
+                log_tool_result("mute", volume_control("mute"))
+            }
+            QUICK_COOLDOWN_NS
+        },
+        .Screenshot => {
+            take_screenshot_action(cfg)
+            QUICK_COOLDOWN_NS
+        },
+        .ScreenContext => {
+            screen_context_action(cfg)
+            QUICK_COOLDOWN_NS
+        },
+        .Dictate => {
+            dictate(cfg)
+            cfg.cooldown_ns
+        },
+        .OpenHex => {
+            open_hex_action(cfg)
+            cfg.cooldown_ns
+        },
+        .OpenCode => {
+            launch_mode(.New, cfg)
+            cfg.cooldown_ns
+        },
+        .ContinueOpenCode => {
+            launch_mode(.Continue, cfg)
+            cfg.cooldown_ns
+        },
+        .StopOpenCode => {
+            stop_sessions(cfg)
+            QUICK_COOLDOWN_NS
+        },
+        .Cancel => {
+            logf("canceled")
+            0u64
+        },
+        .Shell => {
+            execute_shell_skill(skills[index], cfg)
+            cfg.cooldown_ns
+        },
+    }
+}
+
+fn owned_cmd_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(items.len())
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+pub fn list_skills(cfg: Config) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio } {
+    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
+    for skill in skills.view_of() {
+        let extra: str = if skill.action is .Shell {
+            if skill.needs_screen { " [custom, screen context]" } else { " [custom]" }
+        } else {
+            ""
+        }
+        std.sys.Stdio.write_out("${skill.name}: ${skill.phrase}${extra}\n") catch { std.sys.IoError { .. } => return .Err("could not write skill list") }
+    }
+    .Ok(())
+}
+
+pub fn run_text(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi, std.sys.Fs } {
+    let skills: Vec<Skill> = load_skills(cfg.model_dir, cfg.config_path.clone())?
+    match find_skill_by_phrase(skills.view_of(), cfg.run_text.clone()) {
+        .Some(index) => {
+            logf("skill: ${skills[index].name} (${skills[index].phrase})")
+            let _ = execute_skill(skills.view_of(), index, cfg)
+            .Ok(())
+        },
+        .None => .Err("unknown skill phrase: \"${cfg.run_text}\". Try `kestrel --list-skills`."),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { VoiceFfi, std.mem.Arena } {
+        let args: Vec<str> = std.os.args()
+        let parsed: ParsedCommand = match parse_args(args) {
+            .Ok(c) => c,
+            .Err(error) => {
+                std.sys.Stdio.eprintln("error: ${error}\n\n${USAGE}")
+                return 2u8
+            },
+        }
+        match parsed.kind {
+            .Help => {
+                std.sys.Stdio.write_out(USAGE) catch { std.sys.IoError { .. } => return 1u8 }
+                0u8
+            },
+            .Version => {
+                std.sys.Stdio.write_out("kestrel ${VERSION}\n") catch { std.sys.IoError { .. } => return 1u8 }
+                0u8
+            },
+            .ListDevices => {
+                match list_devices() {
+                    .Ok(names) => {
+                        if names.len() == 0u64 {
+                            std.sys.Stdio.write_out("(no audio input devices found)\n") catch { std.sys.IoError { .. } => return 1u8 }
+                        } else {
+                            for name in names.view_of() {
+                                std.sys.Stdio.write_out("${name}\n") catch { std.sys.IoError { .. } => return 1u8 }
+                            }
+                        }
+                        0u8
+                    },
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .Pause => {
+                match pause_daemon() {
+                    .Ok(message) => {
+                        std.sys.Stdio.write_out("${message}\n") catch { std.sys.IoError { .. } => return 1u8 }
+                        0u8
+                    },
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .Resume => {
+                match resume_daemon() {
+                    .Ok(message) => {
+                        std.sys.Stdio.write_out("${message}\n") catch { std.sys.IoError { .. } => return 1u8 }
+                        0u8
+                    },
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .Status => {
+                let state: DaemonState = daemon_state()
+                let line: str = "${status_line(state)}\n"
+                std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => return 1u8 }
+                match state {
+                    .NotRunning => 1u8,
+                    _ => 0u8,
+                }
+            },
+            .Doctor => run_doctor(parsed.config),
+            .Calibrate => {
+                match run_calibrate(parsed.config) {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .ListSkills => {
+                match list_skills(parsed.config) {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .ScreenContext => {
+                match run_screen_context() {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .RunText => {
+                match run_text(parsed.config) {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+            .Run => {
+                match run(parsed.config) {
+                    .Ok(()) => 0u8,
+                    .Err(error) => {
+                        std.sys.Stdio.eprintln("error: ${error}")
+                        1u8
+                    },
+                }
+            },
+        }
+    }
+}

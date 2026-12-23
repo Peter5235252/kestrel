@@ -1,0 +1,5 @@
+#!/bin/sh
+# s6 user service: ~/.config/s6/service/kestrel/run
+# (system-wide: /etc/s6/service/kestrel/run)
+exec 2>&1
+exec /usr/bin/kestrel

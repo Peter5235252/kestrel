@@ -1,0 +1,90 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ca-certificates curl tar bzip2 clang
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          BLOOD_VERSION=0.0.19 sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch native dependencies
+        run: bash scripts/fetch-deps.sh
+
+      - name: Shell syntax
+        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh
+
+      - name: Service manager tests
+        run: bash tests/service_managers_test.sh
+
+      - name: Check
+        run: BLOOD_CC="$GITHUB_WORKSPACE/tools/clang-wrap" blood check
+
+      - name: Test
+        run: BLOOD_CC="$GITHUB_WORKSPACE/tools/clang-wrap" blood test
+
+      - name: Build
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/clang-wrap
+          KESTREL_DEV_RPATH: "0"
+        run: |
+          mkdir -p dist
+          blood build kestrel.main -o dist/kestrel
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          NAME="${GITHUB_REF_NAME//\//-}"
+          mkdir -p dist/lib
+          cp scripts/kestrel-help.sh dist/kestrel-help
+          chmod +x dist/kestrel-help
+          cp scripts/service-managers.sh dist/service-managers.sh
+          chmod +x dist/service-managers.sh
+          cp README.md LICENSE packaging/kestrel.1 dist/
+          cp vendor/sherpa-onnx/lib/libsherpa-onnx-c-api.so dist/lib/
+          cp vendor/sherpa-onnx/lib/libonnxruntime.so dist/lib/
+          TARBALL="kestrel-${NAME}-x86_64-linux.tar.gz"
+          tar -C dist -czf "${TARBALL}" .
+          sha256sum "${TARBALL}" > "${TARBALL}.sha256"
+
+      - name: Screen context test
+        run: bash tests/screen_context_test.sh ./dist/kestrel
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kestrel-${{ github.sha }}
+          path: |
+            kestrel-*-x86_64-linux.tar.gz
+            kestrel-*-x86_64-linux.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            kestrel-*-x86_64-linux.tar.gz
+            kestrel-*-x86_64-linux.tar.gz.sha256
+          generate_release_notes: true

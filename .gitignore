@@ -1,0 +1,6 @@
+/dist
+*.tar.gz
+/kestrel
+/.blood/
+/bin/
+/vendor/

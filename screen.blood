@@ -1,0 +1,218 @@
+/// On-demand screen context: capture one screenshot and OCR it only when asked.
+namespace kestrel
+
+pub struct ScreenContext {
+    pub screenshot: str
+    pub text_path: str
+    pub text: str
+    pub ocr_available: bool
+}
+
+pub fn state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("KESTREL_STATE_DIR") is .Some(value) {
+        if !value.is_empty() { return value }
+    }
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(value) {
+        if !value.is_empty() { return std.path.join(value, "kestrel") }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() { return std.path.join(home, ".local/state/kestrel") }
+    }
+    "kestrel-state".clone()
+}
+
+pub fn screen_context_dir() -> str needs { std.sys.Env } {
+    std.path.join(state_dir(), "screen-context")
+}
+
+fn screen_ensure_dir(path: str) needs { std.sys.Fs } {
+    if path.is_empty() || path == "/" { return }
+    let exists: bool = try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if exists { return }
+    let parent: str = try { std.path.parent(path)? } catch { std.NotFound { .. } => "" }
+    if !parent.is_empty() && parent != path && parent != "/" {
+        screen_ensure_dir(parent)
+    }
+    try {
+        let _ = std.sys.Fs.create_dir(path)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+fn file_ready(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File && st.len > 0u64
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn ensure_dir_for(path: str) needs { std.sys.Fs } {
+    screen_ensure_dir(path)
+}
+
+fn screen_remove_if_present(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+fn exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn try_capture_tool(tool: str, args: [str], output: str) needs { std.sys.Host } {
+    let program: str = match std.sys.which(tool, std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return,
+    }
+    screen_remove_if_present(output)
+    let cmd: std.sys.Command = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.timeout(mut cmd, 8_000_000_000u64)
+    let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    let _ = run_res
+}
+
+/// Captures one screenshot to `output` on demand, trying Wayland then X11 tools.
+pub fn capture_screenshot(output: str) -> Result<(), str> needs { std.sys.Host } {
+    let parent: str = try { std.path.parent(output)? } catch { std.NotFound { .. } => "" }
+    if !parent.is_empty() { screen_ensure_dir(parent) }
+    screen_remove_if_present(output)
+
+    let tools: [str; 6] = ["grim", "gnome-screenshot", "spectacle", "scrot", "maim", "import"]
+    for tool in tools {
+        if std.sys.which(tool, std.sys.WhichMode.AllowScripts) is .None { continue }
+        match tool {
+            "grim" => try_capture_tool("grim", [output.clone()], output.clone()),
+            "gnome-screenshot" => try_capture_tool("gnome-screenshot", ["-f", output.clone()], output.clone()),
+            "spectacle" => try_capture_tool("spectacle", ["-b", "-n", "-o", output.clone()], output.clone()),
+            "scrot" => try_capture_tool("scrot", [output.clone()], output.clone()),
+            "maim" => try_capture_tool("maim", [output.clone()], output.clone()),
+            "import" => try_capture_tool("import", ["-window", "root", output.clone()], output.clone()),
+            _ => {},
+        }
+        if file_ready(output) {
+            return .Ok(())
+        }
+    }
+    .Err("no screenshot tool succeeded (install grim for Wayland, or gnome-screenshot/spectacle/scrot/maim for X11)")
+}
+
+fn run_ocr(image_path: str) -> Option<str> needs { std.sys.Host } {
+    let program: str = match std.sys.which("tesseract", std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let cmd: std.sys.Command = std.sys.command(program)
+    std.sys.arg(mut cmd, image_path)
+    std.sys.arg(mut cmd, "stdout")
+    std.sys.timeout(mut cmd, 20_000_000_000u64)
+    let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    match run_res {
+        .Ok(output) => if exit_zero(output.status) { .Some(output.stdout) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Captures the screen and extracts text with local OCR if tesseract is installed.
+pub fn capture_screen_context() -> Result<ScreenContext, str> needs { std.sys.Host } {
+    let dir: str = screen_context_dir()
+    screen_ensure_dir(dir)
+    let screenshot: str = std.path.join(dir, "screen.png")
+    capture_screenshot(screenshot)?
+    let text_path: str = std.path.join(dir, "screen.txt")
+    let ocr: Option<str> = run_ocr(screenshot)
+    let ocr_available: bool = ocr is .Some(_)
+    let text: str = match ocr {
+        .Some(value) => value.clone(),
+        .None => "".clone(),
+    }
+    try {
+        std.sys.write_text(text_path, text)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    .Ok(ScreenContext {
+        screenshot,
+        text_path,
+        text,
+        ocr_available,
+    })
+}
+
+fn copy_text_to_clipboard(path: str, text: str) -> bool needs { std.sys.Host } {
+    if std.sys.which("wl-copy", std.sys.WhichMode.AllowScripts) is .Some(_) {
+        let cmd: std.sys.Command = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, "wl-copy < ${shell_quote(path)}")
+        std.sys.timeout(mut cmd, 5_000_000_000u64)
+        let ok: bool = try {
+            let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+            exit_zero(out.status)
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if ok { return true }
+    }
+    if std.sys.which("xclip", std.sys.WhichMode.AllowScripts) is .Some(_) {
+        let program: str = std.sys.which("xclip", std.sys.WhichMode.AllowScripts) ?? "xclip"
+        let cmd: std.sys.Command = std.sys.command(program)
+        std.sys.arg(mut cmd, "-selection")
+        std.sys.arg(mut cmd, "clipboard")
+        std.sys.arg(mut cmd, "-i")
+        std.sys.arg(mut cmd, path)
+        std.sys.timeout(mut cmd, 5_000_000_000u64)
+        let ok: bool = try {
+            let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+            exit_zero(out.status)
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if ok { return true }
+    }
+    let _ = text
+    false
+}
+
+pub fn copy_screen_text_to_clipboard(context: ScreenContext) -> bool needs { std.sys.Host } {
+    if context.text.is_empty() { return false }
+    copy_text_to_clipboard(context.text_path, context.text)
+}
+
+pub fn run_screen_context() -> Result<(), str> needs { std.sys.Host } {
+    let context: ScreenContext = capture_screen_context()?
+    let out: str = "screenshot: ${context.screenshot}\ntext: ${context.text_path}\n"
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => () }
+    if context.ocr_available {
+        std.sys.Stdio.write_out(context.text) catch { std.sys.IoError { .. } => () }
+        if !context.text.ends_with("\n") && !context.text.is_empty() {
+            std.sys.Stdio.write_out("\n") catch { std.sys.IoError { .. } => () }
+        }
+    } else {
+        std.sys.Stdio.write_out("(OCR skipped: tesseract is not installed)\n") catch { std.sys.IoError { .. } => () }
+    }
+    .Ok(())
+}

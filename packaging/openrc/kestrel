@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+# OpenRC 0.60+ user service: ~/.config/rc/init.d/kestrel
+# (or a system service in /etc/init.d/kestrel).
+description="Kestrel voice layer"
+supervisor=supervise-daemon
+command="/usr/bin/kestrel"
+respawn_delay=3
+
+depend() {
+    after dbus
+}

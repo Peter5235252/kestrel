@@ -1,0 +1,424 @@
+/// Local skill registry: built-in Linux actions, custom `[[skills]]` entries and
+/// greedy tokenization against the wake-word model's vocabulary.
+namespace kestrel
+
+pub const SKILL_THRESHOLD: str = "0.10"
+
+@derive(std.Eq, Copy)
+pub enum SkillAction {
+    Terminal
+    Browser
+    Files
+    Lock
+    MediaPlayPause
+    MediaNext
+    MediaPrevious
+    VolumeUp
+    VolumeDown
+    VolumeMute
+    Screenshot
+    ScreenContext
+    Dictate
+    OpenHex
+    OpenCode
+    ContinueOpenCode
+    StopOpenCode
+    Cancel
+    Shell
+}
+
+pub struct Skill {
+    pub name: str
+    pub phrase: str
+    pub normalized: str
+    pub keywords: str
+    pub action: SkillAction
+    pub command: str
+    pub needs_screen: bool
+}
+
+pub struct CustomSkillDef {
+    pub name: str
+    pub phrase: str
+    pub command: str
+    pub needs_screen: bool
+}
+
+pub fn normalize_keyword(keyword: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..keyword.len() {
+        let c: u8 = keyword.byte(i)
+        if c >= 'a' && c <= 'z' {
+            out.push_byte(c)
+        } else if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32u8)
+        } else if c >= '0' && c <= '9' {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn load_vocab(tokens_path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(tokens_path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read token vocabulary: ${tokens_path}"),
+        std.Malformed { .. } => return .Err("token vocabulary is not valid UTF-8: ${tokens_path}"),
+    }
+    let pieces: Vec<str> = Vec.with_capacity(512u64)
+    for line in std.text.lines(text).view_of() {
+        let fields: Vec<str> = std.text.split_whitespace(line)
+        if fields.len() > 0u64 {
+            pieces.push(fields[0].clone())
+        }
+    }
+    if pieces.len() == 0u64 {
+        return .Err("empty token vocabulary: ${tokens_path}")
+    }
+    .Ok(pieces)
+}
+
+fn starts_with_at(text: str, pos: u64, piece: str) -> bool {
+    if pos > text.len() || piece.len() > text.len() - pos { return false }
+    for j in 0..piece.len() {
+        if text.byte(pos + j) != piece.byte(j) { return false }
+    }
+    true
+}
+
+fn ascii_upper(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let c: u8 = value.byte(i)
+        if c >= 'a' && c <= 'z' {
+            out.push_byte(c - 32u8)
+        } else if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'' {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn tokenize_word(word: str, vocab: [str]) -> Result<Vec<str>, str> {
+    let upper: str = ascii_upper(word)
+    if upper.is_empty() { return .Ok(Vec.new<str>()) }
+    let padded: str = "▁${upper}"
+    let out: Vec<str> = Vec.with_capacity(padded.len())
+    let pos: u64 = 0u64
+    while pos < padded.len() {
+        let best: str = ""
+        let best_len: u64 = 0u64
+        for piece in vocab {
+            let plen: u64 = piece.len()
+            if plen > best_len && starts_with_at(padded, pos, piece) {
+                best = piece.clone()
+                best_len = plen
+            }
+        }
+        if best_len == 0u64 {
+            return .Err("cannot tokenize phrase word \"${word}\" with the model vocabulary")
+        }
+        out.push(best)
+        pos += best_len
+    }
+    .Ok(out)
+}
+
+/// Splits a phrase into the model's keyword token syntax, e.g. `▁O PE N ▁T ER M IN AL`.
+pub fn phrase_tokens(phrase: str, vocab: [str]) -> Result<str, str> {
+    let out: str = ""
+    let words: Vec<str> = std.text.split_whitespace(phrase)
+    if words.len() == 0u64 {
+        return .Err("phrase cannot be empty")
+    }
+    for word in words.view_of() {
+        let pieces: Vec<str> = tokenize_word(word, vocab)?
+        for piece in pieces.view_of() {
+            if !out.is_empty() { out.push(" ") }
+            out.push(piece)
+        }
+    }
+    if out.is_empty() {
+        return .Err("phrase has no pronounceable letters: ${phrase}")
+    }
+    .Ok(out)
+}
+
+pub fn keyword_line(phrase: str, vocab: [str], threshold: str) -> Result<str, str> {
+    let tokens: str = phrase_tokens(phrase, vocab)?
+    .Ok("${tokens} #${threshold}\n")
+}
+
+pub fn wake_keyword_line(phrase: str, vocab: [str]) -> Result<str, str> {
+    let tokens: str = phrase_tokens(phrase, vocab)?
+    .Ok("${tokens}\n")
+}
+
+fn add_skill(
+    mut skills: Vec<Skill>,
+    vocab: [str],
+    name: str,
+    phrase: str,
+    action: SkillAction,
+) -> Result<(), str> {
+    let normalized: str = normalize_keyword(phrase)
+    if normalized.is_empty() {
+        return .Err("skill phrase has no letters: ${phrase}")
+    }
+    for existing in skills.view_of() {
+        if existing.normalized == normalized {
+            return .Err("duplicate skill phrase: ${phrase}")
+        }
+    }
+    let keywords: str = keyword_line(phrase, vocab, SKILL_THRESHOLD)?
+    skills.push(Skill {
+        name: name.clone(),
+        phrase: phrase.clone(),
+        normalized,
+        keywords,
+        action,
+        command: "",
+        needs_screen: false,
+    })
+    .Ok(())
+}
+
+/// Built-in fast local commands. They run without an LLM and without network access.
+pub fn builtin_skills(vocab: [str]) -> Result<Vec<Skill>, str> {
+    let skills: Vec<Skill> = Vec.with_capacity(48u64)
+    add_skill(mut skills, vocab, "terminal", "open terminal", .Terminal)?
+    add_skill(mut skills, vocab, "terminal", "terminal", .Terminal)?
+    add_skill(mut skills, vocab, "browser", "open browser", .Browser)?
+    add_skill(mut skills, vocab, "browser", "browser", .Browser)?
+    add_skill(mut skills, vocab, "files", "open files", .Files)?
+    add_skill(mut skills, vocab, "files", "file manager", .Files)?
+    add_skill(mut skills, vocab, "lock", "lock screen", .Lock)?
+    add_skill(mut skills, vocab, "lock", "lock", .Lock)?
+    add_skill(mut skills, vocab, "media-play", "play music", .MediaPlayPause)?
+    add_skill(mut skills, vocab, "media-play", "pause music", .MediaPlayPause)?
+    add_skill(mut skills, vocab, "media-play", "play pause", .MediaPlayPause)?
+    add_skill(mut skills, vocab, "media-play", "pause", .MediaPlayPause)?
+    add_skill(mut skills, vocab, "media-next", "next track", .MediaNext)?
+    add_skill(mut skills, vocab, "media-next", "next song", .MediaNext)?
+    add_skill(mut skills, vocab, "media-prev", "previous track", .MediaPrevious)?
+    add_skill(mut skills, vocab, "media-prev", "previous song", .MediaPrevious)?
+    add_skill(mut skills, vocab, "volume-up", "volume up", .VolumeUp)?
+    add_skill(mut skills, vocab, "volume-up", "louder", .VolumeUp)?
+    add_skill(mut skills, vocab, "volume-down", "volume down", .VolumeDown)?
+    add_skill(mut skills, vocab, "volume-down", "quieter", .VolumeDown)?
+    add_skill(mut skills, vocab, "mute", "mute", .VolumeMute)?
+    add_skill(mut skills, vocab, "mute", "unmute", .VolumeMute)?
+    add_skill(mut skills, vocab, "screenshot", "take screenshot", .Screenshot)?
+    add_skill(mut skills, vocab, "screenshot", "screenshot", .Screenshot)?
+    add_skill(mut skills, vocab, "screen-context", "what is on my screen", .ScreenContext)?
+    add_skill(mut skills, vocab, "screen-context", "what's on my screen", .ScreenContext)?
+    add_skill(mut skills, vocab, "screen-context", "look at screen", .ScreenContext)?
+    add_skill(mut skills, vocab, "screen-context", "screen context", .ScreenContext)?
+    add_skill(mut skills, vocab, "dictate", "dictate", .Dictate)?
+    add_skill(mut skills, vocab, "dictate", "toggle dictation", .Dictate)?
+    add_skill(mut skills, vocab, "hex", "open hex", .OpenHex)?
+    add_skill(mut skills, vocab, "opencode", "open opencode", .OpenCode)?
+    add_skill(mut skills, vocab, "opencode-continue", "continue opencode", .ContinueOpenCode)?
+    add_skill(mut skills, vocab, "opencode-continue", "resume opencode", .ContinueOpenCode)?
+    add_skill(mut skills, vocab, "opencode-stop", "stop opencode", .StopOpenCode)?
+    add_skill(mut skills, vocab, "cancel", "never mind", .Cancel)?
+    add_skill(mut skills, vocab, "cancel", "cancel", .Cancel)?
+    .Ok(skills)
+}
+
+fn parse_custom_bool(value: str) -> Option<bool> {
+    if std.text.eq_ignore_ascii_case(value, "true") ||
+       std.text.eq_ignore_ascii_case(value, "yes") ||
+       value == "1" {
+        .Some(true)
+    } else if std.text.eq_ignore_ascii_case(value, "false") ||
+              std.text.eq_ignore_ascii_case(value, "no") ||
+              value == "0" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+fn push_custom_def(
+    mut defs: Vec<CustomSkillDef>,
+    line_no: u64,
+    name: str,
+    phrase: str,
+    command: str,
+    needs_screen: bool,
+) -> Result<(), str> {
+    if phrase.is_empty() {
+        return .Err("config line ${line_no}: [[skills]] entry is missing phrase")
+    }
+    if command.is_empty() {
+        return .Err("config line ${line_no}: [[skills]] entry \"${phrase}\" is missing command")
+    }
+    let final_name: str = if name.is_empty() { phrase.clone() } else { name }
+    defs.push(CustomSkillDef {
+        name: final_name,
+        phrase: phrase.clone(),
+        command: command.clone(),
+        needs_screen,
+    })
+    .Ok(())
+}
+
+/// Parses `[[skills]]` sections from a config file.
+pub fn load_custom_skill_defs(config_path: str) -> Result<Vec<CustomSkillDef>, str> needs { std.sys.Fs } {
+    let defs: Vec<CustomSkillDef> = Vec.with_capacity(4u64)
+    if config_path.is_empty() { return .Ok(defs) }
+    let text: str = try {
+        std.sys.Fs.read_text(config_path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read config file: ${config_path}"),
+        std.Malformed { .. } => return .Err("config file is not valid UTF-8: ${config_path}"),
+    }
+    let in_skills: bool = false
+    let in_entry: bool = false
+    let name: str = ""
+    let phrase: str = ""
+    let command: str = ""
+    let needs_screen: bool = false
+    let line_no: u64 = 0u64
+    for raw_line in std.text.lines(text).view_of() {
+        line_no += 1u64
+        let line: str = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line == "[[skills]]" {
+            if in_entry {
+                push_custom_def(mut defs, line_no, name, phrase, command, needs_screen)?
+                in_entry = false
+                name = ""
+                phrase = ""
+                command = ""
+                needs_screen = false
+            }
+            in_skills = true
+            in_entry = true
+            continue
+        }
+        if line.starts_with("[[") {
+            if in_entry {
+                push_custom_def(mut defs, line_no, name, phrase, command, needs_screen)?
+                in_entry = false
+                name = ""
+                phrase = ""
+                command = ""
+                needs_screen = false
+            }
+            in_skills = false
+            continue
+        }
+        if !in_skills { continue }
+        if line.starts_with("[") {
+            if in_entry {
+                push_custom_def(mut defs, line_no, name, phrase, command, needs_screen)?
+                in_entry = false
+                name = ""
+                phrase = ""
+                command = ""
+                needs_screen = false
+            }
+            in_skills = false
+            continue
+        }
+        let eq: i64 = -1i64
+        for i in 0..line.len() {
+            if line.byte(i) == '=' {
+                eq = i.to_i64()
+                break
+            }
+        }
+        if eq < 0 {
+            return .Err("${config_path}: line ${line_no}: expected key = value in [[skills]]")
+        }
+        let key: str = line[0..eq.to_u64()].trim()
+        let raw_value: str = line[(eq.to_u64() + 1u64)..line.len()].trim()
+        let value: str = match parse_config_string(raw_value) {
+            .Ok(v) => v,
+            .Err(e) => return .Err("${config_path}: line ${line_no}: ${e}"),
+        }
+        if key == "name" {
+            name = value
+        } else if key == "phrase" {
+            phrase = value
+        } else if key == "command" {
+            command = value
+        } else if key == "needs_screen" {
+            needs_screen = match parse_custom_bool(value) {
+                .Some(v) => v,
+                .None => return .Err("${config_path}: line ${line_no}: needs_screen must be true or false"),
+            }
+        } else {
+            return .Err("${config_path}: line ${line_no}: unknown skill key '${key}' (expected name, phrase, command, or needs_screen)")
+        }
+    }
+    if in_entry {
+        push_custom_def(mut defs, line_no, name, phrase, command, needs_screen)?
+    }
+    .Ok(defs)
+}
+
+/// Loads built-in and custom skills, tokenizing every phrase with the model vocabulary.
+pub fn load_skills(model_dir: str, config_path: str) -> Result<Vec<Skill>, str> needs { std.sys.Fs } {
+    let tokens_path: str = model_file(model_dir, TOKENS_FILE)?
+    let vocab: Vec<str> = load_vocab(tokens_path)?
+    let skills: Vec<Skill> = builtin_skills(vocab.view_of())?
+    let defs: Vec<CustomSkillDef> = load_custom_skill_defs(config_path)?
+    let i: u64 = 0u64
+    while i < defs.len() {
+        let def: CustomSkillDef = CustomSkillDef {
+            name: defs[i].name.clone(),
+            phrase: defs[i].phrase.clone(),
+            command: defs[i].command.clone(),
+            needs_screen: defs[i].needs_screen,
+        }
+        let normalized: str = normalize_keyword(def.phrase)
+        if normalized.is_empty() {
+            return .Err("custom skill phrase has no letters: ${def.phrase}")
+        }
+        for existing in skills.view_of() {
+            if existing.normalized == normalized {
+                return .Err("custom skill phrase \"${def.phrase}\" conflicts with an existing skill")
+            }
+        }
+        let keywords: str = keyword_line(def.phrase, vocab.view_of(), SKILL_THRESHOLD)?
+        skills.push(Skill {
+            name: def.name.clone(),
+            phrase: def.phrase.clone(),
+            normalized,
+            keywords,
+            action: .Shell,
+            command: def.command.clone(),
+            needs_screen: def.needs_screen,
+        })
+        i += 1u64
+    }
+    .Ok(skills)
+}
+
+pub fn skill_keyword_lines(skills: [Skill]) -> str {
+    let out: str = ""
+    for skill in skills {
+        out.push(skill.keywords)
+    }
+    out
+}
+
+pub fn find_skill_by_keyword(skills: [Skill], keyword: str) -> Option<u64> {
+    let normalized: str = normalize_keyword(keyword)
+    let i: u64 = 0u64
+    while i < skills.len() {
+        if skills[i].normalized == normalized {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn find_skill_by_phrase(skills: [Skill], text: str) -> Option<u64> {
+    find_skill_by_keyword(skills, text)
+}

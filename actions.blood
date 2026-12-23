@@ -1,0 +1,198 @@
+/// Local Linux skill implementations: apps, media, volume, lock, screenshot.
+namespace kestrel
+
+fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn tool_result(program: str, args: [str], timeout_ns: u64) -> Result<std.sys.Output, str> needs { std.sys.Host } {
+    let resolved: str = match std.sys.which(program, std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return .Err("${program} was not found in PATH"),
+    }
+    let cmd: std.sys.Command = std.sys.command(resolved)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    match run_res {
+        .Ok(output) => .Ok(output),
+        .Err(e) => .Err("could not run ${program}: ${std.text.show(e)}"),
+    }
+}
+
+fn run_tool(program: str, args: [str], label: str) -> Result<(), str> needs { std.sys.Host } {
+    let output: std.sys.Output = tool_result(program, args, 5_000_000_000u64)?
+    if exit_ok(output.status) {
+        return .Ok(())
+    }
+    let detail: str = output.stderr.trim()
+    if detail.is_empty() {
+        let out: str = output.stdout.trim()
+        if out.is_empty() {
+            return .Err("${label} failed")
+        }
+        return .Err("${label} failed: ${out}")
+    }
+    .Err("${label} failed: ${detail}")
+}
+
+pub fn launch_default_browser() -> Result<str, str> needs { std.sys.Host } {
+    let env_browser: str = match std.sys.Env.var("BROWSER") {
+        .Some(value) => value,
+        .None => "",
+    }
+    if !env_browser.is_empty() {
+        let fields: Vec<str> = std.text.split_whitespace(env_browser)
+        if fields.len() > 0u64 {
+            if std.sys.which(fields[0], std.sys.WhichMode.AllowScripts) is .Some(program) {
+                let args: Vec<str> = Vec.new<str>()
+                for i in 1..fields.len() {
+                    args.push(fields[i].clone())
+                }
+                match spawn_detached(program, args, home_dir()) {
+                    .Ok(_) => return .Ok(fields[0].clone()),
+                    .Err(e) => return .Err("could not start ${fields[0]}: ${std.text.show(e)}"),
+                }
+            }
+        }
+    }
+    let browsers: [str; 8] = [
+        "firefox", "firefox-esr", "chromium", "chromium-browser",
+        "google-chrome", "brave-browser", "microsoft-edge", "epiphany",
+    ]
+    for name in browsers {
+        if std.sys.which(name, std.sys.WhichMode.AllowScripts) is .Some(program) {
+            match spawn_detached(program, Vec.new<str>(), home_dir()) {
+                .Ok(_) => return .Ok(name.clone()),
+                .Err(e) => return .Err("could not start ${name}: ${std.text.show(e)}"),
+            }
+        }
+    }
+    match std.sys.which("xdg-open", std.sys.WhichMode.AllowScripts) {
+        .Some(program) => {
+            let args: Vec<str> = Vec.with_capacity(1u64)
+            args.push("https://duckduckgo.com".clone())
+            match spawn_detached(program, args, home_dir()) {
+                .Ok(_) => .Ok("xdg-open".clone()),
+                .Err(e) => .Err("could not start xdg-open: ${std.text.show(e)}"),
+            }
+        },
+        .None => .Err("no browser found (set BROWSER or install firefox/chromium)"),
+    }
+}
+
+pub fn launch_with_xdg(target: str, label: str) -> Result<str, str> needs { std.sys.Host } {
+    let program: str = match std.sys.which("xdg-open", std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return .Err("xdg-open was not found in PATH"),
+    }
+    let args: Vec<str> = Vec.with_capacity(1u64)
+    args.push(target.clone())
+    match spawn_detached(program, args, home_dir()) {
+        .Ok(_) => .Ok(label.clone()),
+        .Err(e) => .Err("could not open ${label}: ${std.text.show(e)}"),
+    }
+}
+
+pub fn lock_screen() -> Result<str, str> needs { std.sys.Host } {
+    if std.sys.which("loginctl", std.sys.WhichMode.AllowScripts) is .Some(program) {
+        let args: Vec<str> = Vec.with_capacity(1u64)
+        args.push("lock-session".clone())
+        match spawn_detached(program, args, home_dir()) {
+            .Ok(_) => return .Ok("loginctl".clone()),
+            .Err(_) => {},
+        }
+    }
+    let lockers: [str; 6] = ["swaylock", "hyprlock", "i3lock", "xsecurelock", "xfce4-screensaver-command", "gnome-screensaver-command"]
+    for name in lockers {
+        if std.sys.which(name, std.sys.WhichMode.AllowScripts) is .Some(program) {
+            let args: Vec<str> = Vec.new<str>()
+            if name == "xfce4-screensaver-command" || name == "gnome-screensaver-command" {
+                args.push("-l".clone())
+            }
+            // swaylock/hyprlock sometimes expect args; empty is fine.
+            match spawn_detached(program, args, home_dir()) {
+                .Ok(_) => return .Ok(name.clone()),
+                .Err(e) => return .Err("could not start ${name}: ${std.text.show(e)}"),
+            }
+        }
+    }
+    .Err("no screen locker found (loginctl, swaylock, hyprlock or i3lock)")
+}
+
+pub fn media_control(action: str) -> Result<(), str> needs { std.sys.Host } {
+    let args: Vec<str> = Vec.with_capacity(1u64)
+    args.push(action.clone())
+    run_tool("playerctl", args.view_of(), "media ${action}")
+}
+
+fn try_volume_tool(program: str, up_args: [str], down_args: [str], mute_args: [str], action: str) -> bool needs { std.sys.Host } {
+    if std.sys.which(program, std.sys.WhichMode.AllowScripts) is .None { return false }
+    match action {
+        "up" => run_tool(program, up_args, "volume up").is_ok(),
+        "down" => run_tool(program, down_args, "volume down").is_ok(),
+        "mute" => run_tool(program, mute_args, "mute").is_ok(),
+        _ => false,
+    }
+}
+
+pub fn volume_control(action: str) -> Result<(), str> needs { std.sys.Host } {
+    if try_volume_tool(
+        "wpctl",
+        ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"],
+        ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"],
+        ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+        action,
+    ) {
+        return .Ok(())
+    }
+    if try_volume_tool(
+        "pactl",
+        ["set-sink-volume", "@DEFAULT_SINK@", "+5%"],
+        ["set-sink-volume", "@DEFAULT_SINK@", "-5%"],
+        ["set-sink-mute", "@DEFAULT_SINK@", "toggle"],
+        action,
+    ) {
+        return .Ok(())
+    }
+    if try_volume_tool(
+        "amixer",
+        ["set", "Master", "5%+"],
+        ["set", "Master", "5%-"],
+        ["set", "Master", "toggle"],
+        action,
+    ) {
+        return .Ok(())
+    }
+    .Err("no volume tool found (install wpctl, pactl or amixer)")
+}
+
+pub fn take_screenshot() -> Result<str, str> needs { std.sys.Host } {
+    let base: str = if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        std.path.join(home, "Pictures/Screenshots")
+    } else {
+        std.path.join(state_dir(), "screenshots")
+    };
+    ensure_dir_for(base)
+    let now: u64 = std.sys.Clock.now()
+    let path: str = std.path.join(base, "kestrel-${now}.png")
+    capture_screenshot(path.clone())?
+    .Ok(path)
+}
+
+pub fn take_screen_context(copy_clipboard: bool) -> Result<ScreenContext, str> needs { std.sys.Host } {
+    let context: ScreenContext = capture_screen_context()?
+    if copy_clipboard && !context.text.is_empty() {
+        let _ = copy_screen_text_to_clipboard(context)
+    }
+    .Ok(context)
+}

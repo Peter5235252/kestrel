@@ -1,0 +1,9 @@
+# dinit user service: ~/.config/dinit.d/kestrel
+# (system-wide: /etc/dinit.d/kestrel)
+type = process
+command = /usr/bin/kestrel
+logfile = /var/log/kestrel.log
+restart = true
+smooth-recovery = true
+restart-delay = 3
+@meta enable-via boot

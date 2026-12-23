@@ -1,0 +1,157 @@
+.TH KESTREL 1 "2026-12-23" "kestrel 0.1.0" "User Commands"
+.SH NAME
+kestrel \- fast, local-first voice layer for Linux
+.SH SYNOPSIS
+.B kestrel
+[\fIOPTIONS\fR]
+.br
+.B kestrel
+.I doctor\fR [\fIOPTIONS\fR]
+.br
+.B kestrel
+.I calibrate\fR [\fB\-\-seconds\fR \fIN\fR] [\fIOPTIONS\fR]
+.br
+.B kestrel
+.I skills\fR | \fIscreen\-context\fR
+.br
+.B kestrel
+.I run\fR \fI"phrase"\fR [\fB\-\-dry\-run\fR] [\fIOPTIONS\fR]
+.br
+.B kestrel
+.I status\fR | \fIpause\fR | \fIresume\fR
+.SH DESCRIPTION
+.B kestrel
+listens locally for the wake phrase "Hey Kestrel", then listens for five
+seconds for a skill phrase. Built-in skills run deterministic local Linux
+actions without an LLM or network access. Custom skills map a phrase to a local
+shell command. Screen context is captured only on explicit request.
+.SH OPTIONS
+.TP
+.B \-\-config \fIFILE\fR
+Use \fIFILE\fR instead of the default configuration file.
+.TP
+.B \-\-no-config
+Ignore configuration files.
+.TP
+.B \-\-model-dir \fIDIR\fR
+Directory containing the sherpa-onnx KWS model.
+.TP
+.B \-\-device \fINAME\fR
+Input device name (case-insensitive substring).
+.TP
+.B \-\-terminal \fINAME\fR
+Terminal emulator to use, or \fBauto\fR to clear a pin.
+.TP
+.B \-\-threshold \fI0-1\fR
+Wake-word confidence threshold (default 0.15).
+.TP
+.B \-\-energy-gate \fIRMS\fR
+Skip wake decoding below this RMS (0 disables, default 0.003).
+.TP
+.B \-\-cooldown \fISECS\fR
+Ignore repeated commands for this long (default 3).
+.TP
+.B \-\-wav \fIFILE\fR
+Test a WAV file instead of listening to the microphone.
+.TP
+.B \-\-dry-run
+Detect and log, but do not execute skills or change state.
+.TP
+.B \-\-seconds \fIN\fR
+Calibration duration in seconds (1\-30, default 3).
+.TP
+.B \-\-list-devices
+List audio input devices and exit.
+.TP
+.B \-\-doctor
+Check model, microphone, skills, optional Linux tools and listener setup.
+.TP
+.B \-\-calibrate
+Measure room noise and suggest an energy gate.
+.TP
+.B \-\-list-skills
+List built-in and configured skill phrases.
+.TP
+.B \-\-screen-context
+Capture one screenshot, run local OCR if tesseract is installed, and print the
+text.
+.TP
+.B \-\-status, \-\-pause, \-\-resume
+Query or control the running listener.
+.TP
+.B \-h, \-\-help
+Print help and exit.
+.TP
+.B \-V, \-\-version
+Print the version and exit.
+.SH SKILLS
+Built-in skills include open terminal, open browser, open files, lock screen,
+play/pause music, next/previous track, volume up/down, mute, take screenshot,
+what is on my screen, dictate, open hex, open opencode, continue opencode, stop
+opencode, and never mind.
+.SH CONFIGURATION
+Default file: \fI~/.config/kestrel/config.toml\fR.
+Keys: \fBmodel_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBthreshold\fR,
+\fBenergy_gate\fR, \fBcooldown\fR, \fBwake_phrase\fR, \fByield_to_hex\fR,
+\fBdry_run\fR.
+.PP
+Custom skills use \fB[[skills]]\fR sections:
+.PP
+.EX
+[[skills]]
+name = "notes"
+phrase = "my notes"
+command = "kitty -e nvim ~/notes.md"
+
+[[skills]]
+name = "lookup"
+phrase = "lookup screen"
+command = "helper \\"$KESTREL_SCREEN_TEXT\\""
+needs_screen = true
+.EE
+.PP
+With \fBneeds_screen = true\fR Kestrel captures one screenshot and OCRs it when
+the skill runs, exporting \fBKESTREL_SCREENSHOT\fR and
+\fBKESTREL_SCREEN_TEXT\fR.
+.SH ENVIRONMENT
+.TP
+.B KESTREL_CONFIG
+Alternative configuration file path.
+.TP
+.B KESTREL_RUNTIME_DIR
+Directory for pid/state control files.
+.TP
+.B KESTREL_TERMINAL
+Preferred terminal emulator.
+.TP
+.B KESTREL_STATE_DIR
+Override the state directory for screen context and logs.
+.TP
+.B XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME
+Standard XDG base directories.
+.SH FILES
+.TP
+.I ~/.config/kestrel/config.toml
+Configuration and custom skills.
+.TP
+.I ~/.local/state/kestrel/screen-context/screen.png
+Most recent on-demand screenshot.
+.TP
+.I ~/.local/state/kestrel/screen-context/screen.txt
+Most recent OCR text.
+.TP
+.I ~/.local/state/kestrel/kestrel.log
+Log for non-systemd services.
+.SH SERVICE MANAGERS
+The installer detects systemd, runit, OpenRC (0.60+ user services), dinit, s6,
+or SysVinit (root), and falls back to an XDG autostart entry. Set
+.B KESTREL_SERVICE_MANAGER
+to one of those names or \fBautostart\fR to override detection.
+.SH EXIT STATUS
+0 on success; 1 on runtime failure or a stopped listener; 2 on invalid
+arguments or configuration.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR journalctl (1)
+.SH AUTHOR
+Cseman Peter
