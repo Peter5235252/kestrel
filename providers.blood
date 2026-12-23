@@ -1,0 +1,395 @@
+/// Built-in model providers: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter,
+/// other OpenAI-compatible APIs, and local OpenAI-compatible servers.
+///
+/// The core stays model-free by default (`model_provider = "none"`). Cloud
+/// providers are called only from the optional planner fallback using local
+/// `curl`; API keys are read from environment variables and never logged.
+namespace kestrel
+
+@derive(std.Eq, Copy)
+pub enum ProviderProtocol {
+    None
+    OpenAiChat
+    Anthropic
+    Gemini
+}
+
+pub struct ProviderSpec {
+    pub name: str
+    pub protocol: ProviderProtocol
+    pub base_url: str
+    pub model: str
+    pub key_env: str
+    pub requires_key: bool
+    pub local: bool
+}
+
+pub fn normalize_provider_name(value: str) -> str {
+    let lower: str = std.text.lower(value.trim())
+    if lower == "gpt" || lower == "chatgpt" { "openai".clone() }
+    else if lower == "claude" { "anthropic".clone() }
+    else if lower == "google" || lower == "google_ai" { "gemini".clone() }
+    else if lower == "openai-compatible" || lower == "openai_compat" || lower == "compatible" {
+        "openai_compatible".clone()
+    } else if lower == "llama.cpp" || lower == "llama_cpp" || lower == "llama-server" {
+        "llamacpp".clone()
+    } else if lower == "lm-studio" || lower == "lm_studio" { "lmstudio".clone() }
+    else if lower == "local" { "ollama".clone() }
+    else if lower == "off" || lower == "disabled" { "none".clone() }
+    else { lower }
+}
+
+fn spec_with(name: str, protocol: ProviderProtocol, base_url: str, model: str, key_env: str, requires_key: bool, local: bool) -> ProviderSpec {
+    ProviderSpec { name: name.clone(), protocol, base_url: base_url.clone(), model: model.clone(), key_env: key_env.clone(), requires_key, local }
+}
+
+fn default_spec(provider: str) -> Result<ProviderSpec, str> {
+    if provider == "none" {
+        .Ok(spec_with("none", .None, "", "", "", false, true))
+    } else if provider == "openai" {
+        .Ok(spec_with("openai", .OpenAiChat, "https://api.openai.com/v1", "gpt-6.2-sol", "OPENAI_API_KEY", true, false))
+    } else if provider == "anthropic" {
+        .Ok(spec_with("anthropic", .Anthropic, "https://api.anthropic.com", "claude-sonnet-5-6", "ANTHROPIC_API_KEY", true, false))
+    } else if provider == "gemini" {
+        .Ok(spec_with("gemini", .Gemini, "https://generativelanguage.googleapis.com", "gemini-4-hydrogen", "GEMINI_API_KEY", true, false))
+    } else if provider == "deepseek" {
+        .Ok(spec_with("deepseek", .OpenAiChat, "https://api.deepseek.com", "deepseek-flash", "DEEPSEEK_API_KEY", true, false))
+    } else if provider == "openrouter" {
+        .Ok(spec_with("openrouter", .OpenAiChat, "https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash", "OPENROUTER_API_KEY", true, false))
+    } else if provider == "groq" {
+        .Ok(spec_with("groq", .OpenAiChat, "https://api.groq.com/openai/v1", "", "GROQ_API_KEY", true, false))
+    } else if provider == "together" {
+        .Ok(spec_with("together", .OpenAiChat, "https://api.together.xyz/v1", "", "TOGETHER_API_KEY", true, false))
+    } else if provider == "fireworks" {
+        .Ok(spec_with("fireworks", .OpenAiChat, "https://api.fireworks.ai/inference/v1", "", "FIREWORKS_API_KEY", true, false))
+    } else if provider == "mistral" {
+        .Ok(spec_with("mistral", .OpenAiChat, "https://api.mistral.ai/v1", "", "MISTRAL_API_KEY", true, false))
+    } else if provider == "xai" {
+        .Ok(spec_with("xai", .OpenAiChat, "https://api.x.ai/v1", "", "XAI_API_KEY", true, false))
+    } else if provider == "cerebras" {
+        .Ok(spec_with("cerebras", .OpenAiChat, "https://api.cerebras.ai/v1", "", "CEREBRAS_API_KEY", true, false))
+    } else if provider == "openai_compatible" {
+        .Ok(spec_with("openai_compatible", .OpenAiChat, "", "", "", false, false))
+    } else if provider == "ollama" {
+        .Ok(spec_with("ollama", .OpenAiChat, "http://localhost:11434/v1", "qwen3:8b", "", false, true))
+    } else if provider == "lmstudio" {
+        .Ok(spec_with("lmstudio", .OpenAiChat, "http://localhost:1234/v1", "", "", false, true))
+    } else if provider == "llamacpp" {
+        .Ok(spec_with("llamacpp", .OpenAiChat, "http://localhost:8080/v1", "local-model", "", false, true))
+    } else if provider == "vllm" {
+        .Ok(spec_with("vllm", .OpenAiChat, "http://localhost:8000/v1", "", "", false, true))
+    } else {
+        .Err("unknown model_provider '${provider}'. Use none, openai, anthropic, gemini, deepseek, openrouter, groq, together, fireworks, mistral, xai, cerebras, openai_compatible, ollama, lmstudio, llamacpp or vllm.")
+    }
+}
+
+pub fn resolve_provider(cfg: Config) -> Result<ProviderSpec, str> {
+    let provider: str = normalize_provider_name(cfg.model_provider.clone())
+    let spec: ProviderSpec = default_spec(provider)?
+    if spec.protocol is .None {
+        return .Ok(spec)
+    }
+    let base_url: str = if cfg.model_base_url.trim().is_empty() {
+        spec.base_url
+    } else {
+        cfg.model_base_url.trim()
+    }
+    let model: str = if cfg.model_name.trim().is_empty() {
+        spec.model
+    } else {
+        cfg.model_name.trim()
+    }
+    let key_env: str = if cfg.model_api_key_env.trim().is_empty() {
+        spec.key_env
+    } else {
+        cfg.model_api_key_env.trim()
+    }
+    if base_url.is_empty() {
+        return .Err("model_provider '${spec.name}' needs model_base_url")
+    }
+    if model.is_empty() {
+        return .Err("model_provider '${spec.name}' needs model_name (set model_name in config or --model-name)")
+    }
+    .Ok(ProviderSpec {
+        name: spec.name.clone(),
+        protocol: spec.protocol,
+        base_url: base_url.clone(),
+        model: model.clone(),
+        key_env: key_env.clone(),
+        requires_key: spec.requires_key,
+        local: spec.local,
+    })
+}
+
+fn provider_key(spec: ProviderSpec) -> Result<str, str> needs { std.sys.Env } {
+    if spec.key_env.is_empty() {
+        if spec.requires_key {
+            return .Err("model_provider '${spec.name}' needs an API key environment variable")
+        }
+        return .Ok("".clone())
+    }
+    match std.sys.Env.var(spec.key_env.clone()) {
+        .Some(value) if !value.is_empty() => .Ok(value),
+        _ => .Err("API key environment variable ${spec.key_env} is not set (required for model_provider '${spec.name}')"),
+    }
+}
+
+fn join_url(base: str, suffix: str) -> str {
+    let trimmed: str = base.trim()
+    while trimmed.ends_with("/") {
+        trimmed = trimmed[0..trimmed.len() - 1u64].clone()
+    }
+    "${trimmed}${suffix}"
+}
+
+pub fn endpoint_for(spec: ProviderSpec) -> str {
+    match spec.protocol {
+        .OpenAiChat => join_url(spec.base_url.clone(), "/chat/completions"),
+        .Anthropic => {
+            let base: str = spec.base_url.trim()
+            let trimmed: str = base
+            while trimmed.ends_with("/") {
+                trimmed = trimmed[0..trimmed.len() - 1u64].clone()
+            }
+            if trimmed.ends_with("/v1") {
+                "${trimmed}/messages"
+            } else {
+                "${trimmed}/v1/messages"
+            }
+        },
+        .Gemini => {
+            let base: str = spec.base_url.trim()
+            let trimmed: str = base
+            while trimmed.ends_with("/") {
+                trimmed = trimmed[0..trimmed.len() - 1u64].clone()
+            }
+            if trimmed.ends_with("/v1beta") {
+                "${trimmed}/models/${spec.model}:generateContent"
+            } else {
+                "${trimmed}/v1beta/models/${spec.model}:generateContent"
+            }
+        },
+        .None => "",
+    }
+}
+
+pub fn json_escape(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let c: u8 = value.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 32u8 {
+            out.push_str("\\u00")
+            let hi: u8 = (c >> 4u8) & 15u8
+            let lo: u8 = c & 15u8
+            out.push_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
+            out.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn system_prompt(skills: [Skill], screen_text: str, accessibility_text: str) -> str {
+    let prompt: str = "You are Kestrel's planner for a Linux desktop voice layer. Convert the user's request into exactly one JSON object and nothing else. Do not include markdown fences or explanations. Allowed actions:\n"
+    prompt.push("{\"action\":\"skill\",\"phrase\":\"<known skill phrase>\"}\n")
+    prompt.push("{\"action\":\"focus_window\",\"query\":\"<window title or app>\"}\n")
+    prompt.push("{\"action\":\"window\",\"operation\":\"next|previous|close\"}\n")
+    prompt.push("{\"action\":\"type\",\"text\":\"<text>\"}\n")
+    prompt.push("{\"action\":\"open\",\"target\":\"<url or path>\"}\n")
+    prompt.push("{\"action\":\"notify\",\"text\":\"<short message>\"}\n")
+    prompt.push("{\"action\":\"none\",\"text\":\"<short reason>\"}\n")
+    prompt.push("{\"action\":\"shell\",\"command\":\"<command>\"}\n")
+    prompt.push("Prefer deterministic skills when one fits. Use shell only when clearly required. Known skill phrases: ")
+    let i: u64 = 0u64
+    while i < skills.len() {
+        if i > 0u64 { prompt.push("; ") }
+        prompt.push(skills[i].phrase)
+        i += 1u64
+    }
+    if !screen_text.trim().is_empty() {
+        prompt.push("\n\nCurrent screen OCR text:\n")
+        prompt.push(screen_text)
+    }
+    if !accessibility_text.trim().is_empty() {
+        prompt.push("\n\nCurrent AT-SPI accessibility snapshot:\n")
+        prompt.push(accessibility_text)
+    }
+    prompt
+}
+
+fn request_body(spec: ProviderSpec, system: str, transcript: str) -> str {
+    match spec.protocol {
+        .OpenAiChat => "{\"model\":\"${json_escape(spec.model)}\",\"messages\":[{\"role\":\"system\",\"content\":\"${json_escape(system)}\"},{\"role\":\"user\",\"content\":\"${json_escape(transcript)}\"}],\"temperature\":0}"
+        .Anthropic => "{\"model\":\"${json_escape(spec.model)}\",\"max_tokens\":1024,\"system\":\"${json_escape(system)}\",\"messages\":[{\"role\":\"user\",\"content\":\"${json_escape(transcript)}\"}]}"
+        .Gemini => "{\"systemInstruction\":{\"parts\":[{\"text\":\"${json_escape(system)}\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${json_escape(transcript)}\"}]}],\"generationConfig\":{\"temperature\":0}}"
+        .None => "{}"
+    }
+}
+
+pub fn parse_provider_response(protocol: ProviderProtocol, output: str) -> Result<str, str> {
+    let bytes: Vec<u8> = std.bytes.of_str(output)
+    let root: std.json.Cursor = std.json.Cursor.new(bytes.view_of())
+    let parsed: std.Result<str, std.json.Bad> = try {
+        let text: str = match protocol {
+            .OpenAiChat => root.field("choices")?.index(0u64)?.field("message")?.field("content")?.as_str()?,
+            .Anthropic => root.field("content")?.index(0u64)?.field("text")?.as_str()?,
+            .Gemini => root.field("candidates")?.index(0u64)?.field("content")?.field("parts")?.index(0u64)?.field("text")?.as_str()?,
+            .None => "",
+        }
+        .Ok(text)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    match parsed {
+        .Ok(text) => .Ok(text),
+        .Err(_) => .Err("could not parse provider response JSON"),
+    }
+}
+
+/// Invokes the configured model provider and returns its raw text response.
+pub fn invoke_model_provider(
+    cfg: Config,
+    skills: [Skill],
+    transcript: str,
+    screen_text: str,
+    accessibility_text: str,
+) -> Result<str, str> needs { std.sys.Host, std.sys.Env } {
+    let spec: ProviderSpec = resolve_provider(cfg)?
+    if spec.protocol is .None {
+        return .Err("no model provider configured")
+    }
+    let api_key: str = provider_key(spec)?
+    let curl_path: str = match std.sys.which("curl", std.sys.WhichMode.AllowScripts) {
+        .Some(p) => p,
+        .None => return .Err("curl is required for built-in model providers; install curl or use planner_command/none"),
+    }
+    let endpoint: str = endpoint_for(spec)
+    let system: str = system_prompt(skills, screen_text, accessibility_text)
+    let body_text: str = request_body(spec, system, transcript)
+    let state: str = state_dir()
+    let request_dir: str = std.path.join(state, "planner")
+    ensure_dir_for(request_dir)
+    let stamp: u64 = std.sys.Clock.now()
+    let request_path: str = std.path.join(request_dir, "request-${stamp}.json")
+    try {
+        std.sys.write_text(request_path.clone(), body_text)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not write temporary planner request under ${request_dir}"),
+    }
+
+    let cmd: std.sys.Command = std.sys.command(curl_path)
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--fail-with-body")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "60")
+    std.sys.arg(mut cmd, "-X")
+    std.sys.arg(mut cmd, "POST")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Content-Type: application/json")
+    if !api_key.is_empty() {
+        match spec.protocol {
+            .OpenAiChat => {
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "Authorization: Bearer ${api_key}")
+            },
+            .Anthropic => {
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "x-api-key: ${api_key}")
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "anthropic-version: 2026-10-21")
+            },
+            .Gemini => {
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "x-goog-api-key: ${api_key}")
+            },
+            .None => {},
+        }
+    } else if spec.protocol is .Anthropic {
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "anthropic-version: 2026-10-21")
+    }
+    std.sys.arg(mut cmd, "--data-binary")
+    std.sys.arg(mut cmd, "@${request_path}")
+    std.sys.arg(mut cmd, endpoint)
+    std.sys.timeout(mut cmd, 65_000_000_000u64)
+    let run_res: std.Result<std.sys.Output, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    try {
+        std.sys.Fs.remove(request_path)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    let output: std.sys.Output = match run_res {
+        .Ok(o) => o,
+        .Err(e) => return .Err("could not run curl: ${std.text.show(e)}"),
+    }
+    let ok: bool = match output.status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !ok {
+        let detail: str = output.stderr.trim()
+        let response_text: str = output.stdout.trim()
+        let short_response: str = if response_text.len() > 400u64 { response_text[0..400u64].clone() } else { response_text }
+        if !detail.is_empty() { return .Err("provider request failed: ${detail}") }
+        return .Err("provider request failed: ${short_response}")
+    }
+    parse_provider_response(spec.protocol, output.stdout)
+}
+
+pub fn extract_json_object(text: str) -> str {
+    let start: i64 = -1i64
+    let end: i64 = -1i64
+    for i in 0..text.len() {
+        if text.byte(i) == '{' {
+            start = i.to_i64()
+            break
+        }
+    }
+    for i in 0..text.len() {
+        let idx: u64 = text.len() - 1u64 - i
+        if text.byte(idx) == '}' {
+            end = idx.to_i64()
+            break
+        }
+    }
+    if start < 0 || end < 0 || end <= start {
+        return text.clone()
+    }
+    text[start.to_u64()..end.to_u64() + 1u64].clone()
+}
+
+/// Human-readable provider status for `doctor`; never includes key material.
+pub fn describe_provider(cfg: Config) -> Result<str, str> needs { std.sys.Env, std.sys.Host } {
+    let spec: ProviderSpec = resolve_provider(cfg)?
+    if spec.protocol is .None {
+        return .Ok("none (deterministic local skills only)".clone())
+    }
+    let key_status: str = if spec.key_env.is_empty() {
+        "no API key".clone()
+    } else if std.sys.Env.var(spec.key_env.clone()) is .Some(v) && !v.is_empty() {
+        "key from ${spec.key_env} is set".clone()
+    } else {
+        "key from ${spec.key_env} is MISSING".clone()
+    }
+    let curl_status: str = if std.sys.which("curl", std.sys.WhichMode.AllowScripts) is .Some(_) {
+        "curl available".clone()
+    } else {
+        "curl MISSING".clone()
+    }
+    .Ok("${spec.name} / ${spec.model} @ ${spec.base_url} (${key_status}; ${curl_status})")
+}

@@ -15,7 +15,7 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.2.3
+## What works in 0.3.0
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
@@ -29,9 +29,12 @@ Successor to the archived
   shell command, optionally with on-demand screen/AT-SPI context.
 - **Natural desktop templates** — `focus <window>`, `switch to <window>`,
   `go to <window>`, `type <text>`.
-- **Optional local/cloud planner** — configure `planner_command`; it receives
-  the transcript (and optionally on-demand screenshot, OCR and AT-SPI context)
-  and returns a safe JSON action. Planner shell execution is opt-in.
+- **Optional local/cloud planner** — use a built-in provider (OpenAI, Anthropic,
+  Gemini, DeepSeek, OpenRouter, Groq/Together/Fireworks/Mistral/xAI/Cerebras,
+  custom OpenAI-compatible, Ollama/LM Studio/llama.cpp/vLLM) or a custom
+  `planner_command`; it receives the transcript (and optionally on-demand
+  screenshot, OCR and AT-SPI context) and returns a safe JSON action. Planner
+  shell execution is opt-in. `model_provider = "none"` remains the default.
 - **On-demand screen + accessibility context** — one screenshot, local Tesseract
   OCR, and an AT-SPI accessibility snapshot only when requested. Stored under
   `~/.local/state/kestrel/screen-context/` (`screen.png`, `screen.txt`,
@@ -59,6 +62,7 @@ Successor to the archived
 - Linux desktop with PipeWire, PulseAudio, or ALSA
 - A supported terminal emulator for terminal / OpenCode skills
 - `libnotify` (`notify-send`) for the HUD/countdown (optional)
+- `curl` only if using built-in cloud/local model providers
 - `sha256sum` for verified installs
 - Optional per-skill tools:
   - `grim` / `gnome-screenshot` / `spectacle` / `scrot` / `maim` / `import` —
@@ -152,6 +156,14 @@ kestrel status | pause | resume
   --planner-command <CMD> Optional local/cloud planner command (JSON stdout)
   --planner-screen-context Capture screen/AT-SPI context before planner calls
   --planner-allow-shell Allow planner {"action":"shell"} requests
+  --model-provider <NAME> Built-in model provider (none, openai, anthropic, gemini,
+                        deepseek, openrouter, groq, together, fireworks, mistral,
+                        xai, cerebras, openai_compatible, ollama, lmstudio,
+                        llamacpp, vllm)
+  --model-name <MODEL> Override the provider's model id
+  --model-base-url <URL> Override the provider API base URL
+  --model-api-key-env <VAR> Env var holding the provider key
+  --no-model          Disable built-in model providers
   --device <NAME>     Input device name (case-insensitive substring)
   --terminal <NAME>   Terminal emulator to use (default: auto-detect)
   --energy-gate <RMS> Skip ASR decoding below this RMS (0 disables, default 0.003)
@@ -254,6 +266,101 @@ It prints one JSON object:
 `{"action":"shell"}` is refused unless `planner_allow_shell = true`. By default
 a planner can only choose known skills or structured desktop actions.
 
+### Model providers (late-2026 APIs)
+
+Kestrel runs **no model by default** (`model_provider = "none"`): built-in skills,
+custom skills, natural desktop templates and the on-demand screen context work
+locally without any API key. To enable open-ended planning, choose a provider.
+Keys are read from environment variables and are never logged.
+
+| Provider | Default model (late 2026) | Key env | Default base URL |
+| --- | --- | --- | --- |
+| `openai` | `gpt-6.2-sol` (latest flagship `gpt-6.3-astra`) | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
+| `anthropic` | `claude-sonnet-5-6` (flagship `claude-opus-5-6`; strongest `claude-fable-5-2`) | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` |
+| `gemini` | `gemini-4-hydrogen` (strongest `gemini-4-carbon`) | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com` |
+| `deepseek` | `deepseek-flash` (pro `deepseek-v4-pro`) | `DEEPSEEK_API_KEY` | `https://api.deepseek.com` |
+| `openrouter` | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
+| `groq` | set `model_name` | `GROQ_API_KEY` | `https://api.groq.com/openai/v1` |
+| `together` | set `model_name` | `TOGETHER_API_KEY` | `https://api.together.xyz/v1` |
+| `fireworks` | set `model_name` | `FIREWORKS_API_KEY` | `https://api.fireworks.ai/inference/v1` |
+| `mistral` | set `model_name` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
+| `xai` | set `model_name` | `XAI_API_KEY` | `https://api.x.ai/v1` |
+| `cerebras` | set `model_name` | `CEREBRAS_API_KEY` | `https://api.cerebras.ai/v1` |
+| `openai_compatible` | set `model_name` + `model_base_url` | optional via `model_api_key_env` | your endpoint |
+| `ollama` | `qwen3:8b` | none | `http://localhost:11434/v1` |
+| `lmstudio` | set `model_name` | none | `http://localhost:1234/v1` |
+| `llamacpp` | `local-model` | none | `http://localhost:8080/v1` |
+| `vllm` | set `model_name` | none | `http://localhost:8000/v1` |
+
+Notes:
+
+- **OpenAI** uses the current Chat Completions endpoint
+  (`POST /v1/chat/completions`) because it is also the common local/aggregator
+  protocol. Set `model_name = "gpt-6.3-astra"` for the December 2026 flagship.
+- **Anthropic** uses `POST /v1/messages` with
+  `anthropic-version: 2026-10-21`. The current late-2026 lineup is Claude
+  Opus 5.6 (`claude-opus-5-6`), Sonnet 5.6 (`claude-sonnet-5-6`), Fable 5.2
+  (`claude-fable-5-2`), and Haiku 5.5 (`claude-haiku-5-5`).
+- **Gemini** uses
+  `POST /v1beta/models/{model}:generateContent` with `x-goog-api-key`.
+- **DeepSeek** supports the OpenAI-compatible format at
+  `https://api.deepseek.com`; its late-2026 model ids are `deepseek-flash` and
+  `deepseek-v4-pro`.
+- **Other open-weight APIs** use their OpenAI-compatible endpoints listed
+  above; set `model_name` to any model your account can access (for example an
+  OpenRouter model id like `meta-llama/...`, `qwen/...`, or a Groq/Together
+  open-weight model).
+- **Local models** need no API key. Start Ollama, LM Studio, `llama-server`, or
+  vLLM, then set the provider and model. For any other local
+  OpenAI-compatible server use `model_provider = "openai_compatible"` with
+  `model_base_url` and `model_name`.
+- A non-empty `planner_command` still takes precedence over built-in providers;
+  `model_provider = "none"` with no `planner_command` means no model at all.
+- HTTP requests use the local `curl` binary. Request JSON is written to a
+  temporary file under `~/.local/state/kestrel/planner/` and removed after the
+  call.
+
+Examples:
+
+```toml
+# OpenAI
+model_provider = "openai"
+model_name = "gpt-6.2-sol"
+# export OPENAI_API_KEY=...
+
+# Anthropic Claude
+# model_provider = "anthropic"
+# export ANTHROPIC_API_KEY=...
+
+# Google Gemini
+# model_provider = "gemini"
+# model_name = "gemini-4-hydrogen"
+# export GEMINI_API_KEY=...
+
+# DeepSeek
+# model_provider = "deepseek"
+# export DEEPSEEK_API_KEY=...
+
+# OpenRouter / other open-weight APIs
+# model_provider = "openrouter"
+# model_name = "deepseek/deepseek-v4.1-flash"
+# export OPENROUTER_API_KEY=...
+
+# Local Ollama
+# model_provider = "ollama"
+# model_name = "qwen3:8b"
+
+# Local llama.cpp / vLLM / LM Studio
+# model_provider = "llamacpp"
+# model_base_url = "http://localhost:8080/v1"
+# model_name = "local-model"
+```
+
+With `planner_screen_context = true`, the provider prompt includes the latest
+OCR text and AT-SPI snapshot captured only for that request. Provider output is
+validated through the same JSON action protocol as `planner_command`, so shell
+execution remains opt-in via `planner_allow_shell = true`.
+
 ### Custom skills
 
 Add `[[skills]]` sections to `~/.config/kestrel/config.toml`:
@@ -341,6 +448,10 @@ yield_to_hex = true
 planner_command = ""
 planner_screen_context = false
 planner_allow_shell = false
+model_provider = "none"   # or openai/anthropic/gemini/deepseek/.../ollama
+model_name = ""           # provider-specific override
+model_base_url = ""       # optional endpoint override
+model_api_key_env = ""    # optional env-var name override
 ```
 
 `asr_model_dir = ""` disables ASR (the listener requires it, so that is mainly
@@ -421,9 +532,9 @@ missing optional tools are warnings.
 
 Builds run on GitHub Actions (Ubuntu 24.04, Blood 0.0.19, Clang). The workflow
 fetches and verifies pinned native deps (sherpa-onnx 2.0.4), runs `blood check`,
-50 Blood tests, shell service-manager/screen-context/planner-desktop tests, a
-real 2026-model streaming ASR transcribe test, builds, packages, and publishes
-checksummed release tarballs.
+54 Blood tests, shell service-manager/screen-context/planner-desktop/provider
+tests, a real 2026-model streaming ASR transcribe test, builds, packages, and
+publishes checksummed release tarballs.
 
 Local development:
 
@@ -444,8 +555,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.2.3
-git push origin v0.2.3
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 ## Uninstall
@@ -487,6 +598,9 @@ rm -rf ~/.local/state/kestrel
 - Planner `shell` actions are disabled unless `planner_allow_shell = true`;
   all other planner actions are structured and limited to known skills/actions.
 - Custom skills are user-owned commands, like shell aliases; review your config.
+- Model API providers are opt-in, use environment variables for keys, and are
+  only called from the planner fallback. The core never sends audio or context
+  to a provider unless you enable a provider or custom planner.
 - Release tarballs, native dependencies and the ASR model are checksum-verified.
 
 ## License

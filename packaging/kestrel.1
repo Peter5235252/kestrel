@@ -1,4 +1,4 @@
-.TH KESTREL 1 "2026-12-23" "kestrel 0.2.3" "User Commands"
+.TH KESTREL 1 "2026-12-23" "kestrel 0.3.0" "User Commands"
 .SH NAME
 kestrel \- fast, local-first voice layer for Linux (X11 and Wayland)
 .SH SYNOPSIS
@@ -49,6 +49,23 @@ Capture screenshot/OCR/AT-SPI context before planner calls.
 .TP
 .B \-\-planner-allow-shell
 Allow planner {"action":"shell"} requests (default off).
+.TP
+.B \-\-model-provider \fINAME\fR
+Built-in model provider: none, openai, anthropic, gemini, deepseek, openrouter,
+groq, together, fireworks, mistral, xai, cerebras, openai_compatible, ollama,
+lmstudio, llamacpp, or vllm.
+.TP
+.B \-\-model-name \fIMODEL\fR
+Override the provider model id.
+.TP
+.B \-\-model-base-url \fIURL\fR
+Override the provider API base URL.
+.TP
+.B \-\-model-api-key-env \fIVAR\fR
+Environment variable holding the provider API key.
+.TP
+.B \-\-no-model
+Disable built-in model providers.
 .TP
 .B \-\-device \fINAME\fR
 Input device name (case-insensitive substring).
@@ -106,7 +123,18 @@ Natural templates: \fBfocus <window>\fR, \fBswitch to <window>\fR,
 Default file: \fI~/.config/kestrel/config.toml\fR.
 Keys: \fBasr_model_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBenergy_gate\fR,
 \fBcooldown\fR, \fBwake_phrase\fR, \fByield_to_hex\fR, \fBdry_run\fR,
-\fBplanner_command\fR, \fBplanner_screen_context\fR, \fBplanner_allow_shell\fR.
+\fBplanner_command\fR, \fBplanner_screen_context\fR, \fBplanner_allow_shell\fR,
+\fBmodel_provider\fR, \fBmodel_name\fR, \fBmodel_base_url\fR,
+\fBmodel_api_key_env\fR.
+.PP
+Model providers are opt-in; the default is \fBnone\fR (deterministic local
+skills only). Built-in providers: OpenAI (gpt-6.2-sol, \fBOPENAI_API_KEY\fR),
+Anthropic (claude-sonnet-5-6, \fBANTHROPIC_API_KEY\fR), Gemini
+(gemini-4-hydrogen, \fBGEMINI_API_KEY\fR), DeepSeek (deepseek-flash,
+\fBDEEPSEEK_API_KEY\fR), OpenRouter, Groq, Together, Fireworks, Mistral, xAI,
+Cerebras, custom OpenAI-compatible endpoints, and local Ollama/LM Studio/
+llama.cpp/vLLM servers (no key). A non-empty \fBplanner_command\fR takes
+precedence over \fBmodel_provider\fR.
 .PP
 Custom skills use \fB[[skills]]\fR sections:
 .PP

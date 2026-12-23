@@ -295,31 +295,53 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> bool n
         }
     }
 
-    if cfg.planner_command.trim().is_empty() {
+    let use_planner_command: bool = !cfg.planner_command.trim().is_empty()
+    let provider_name: str = normalize_provider_name(cfg.model_provider.clone())
+    if !use_planner_command && provider_name == "none" {
         return false
     }
     let screen_path: str = ""
     let screen_text_path: str = ""
     let a11y_path: str = ""
+    let screen_content: str = ""
+    let a11y_content: str = ""
     if cfg.planner_screen_context {
         match take_screen_context(false) {
             .Ok(context) => {
                 screen_path = context.screenshot.clone()
                 screen_text_path = context.text_path.clone()
                 a11y_path = context.a11y_path.clone()
+                screen_content = context.text.clone()
+                a11y_content = context.a11y_text.clone()
                 logf("planner screen context: ${context.screenshot} (${context.text.len()} OCR chars, ${context.a11y_text.len()} a11y chars)")
             },
             .Err(e) => logf("planner screen context failed: ${e}"),
         }
     }
-    let output: str = match invoke_planner(cfg, trimmed.clone(), screen_path, screen_text_path, a11y_path) {
-        .Ok(out) => out,
-        .Err(e) => {
-            logf("planner failed: ${e}")
-            return true
-        },
+    let output: str = if use_planner_command {
+        match invoke_planner(cfg, trimmed.clone(), screen_path, screen_text_path, a11y_path) {
+            .Ok(out) => out,
+            .Err(e) => {
+                logf("planner failed: ${e}")
+                return true
+            },
+        }
+    } else {
+        logf("planner provider: ${provider_name}")
+        match invoke_model_provider(cfg, skills, trimmed.clone(), screen_content, a11y_content) {
+            .Ok(out) => out,
+            .Err(e) => {
+                logf("planner failed: ${e}")
+                return true
+            },
+        }
     }
-    let plan: Plan = match parse_plan(output) {
+    let plan_json: str = if use_planner_command {
+        output.clone()
+    } else {
+        extract_json_object(output)
+    }
+    let plan: Plan = match parse_plan(plan_json) {
         .Ok(p) => p,
         .Err(e) => {
             logf("planner response error: ${e}")

@@ -96,12 +96,23 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
         warn_line("accessibility", "AT-SPI bus unavailable (install/enable at-spi2-core for accessibility context)")
     }
 
-    if cfg.planner_command.trim().is_empty() {
-        info_line("planner", "not configured")
-    } else if cfg.planner_screen_context {
-        info_line("planner", "${cfg.planner_command} (on-demand screen + accessibility context)")
+    if !cfg.planner_command.trim().is_empty() {
+        if cfg.planner_screen_context {
+            info_line("planner", "custom planner command + on-demand screen/AT-SPI context")
+        } else {
+            info_line("planner", "custom planner command")
+        }
     } else {
-        info_line("planner", cfg.planner_command)
+        match describe_provider(cfg) {
+            .Ok(text) => {
+                if normalize_provider_name(cfg.model_provider.clone()) == "none" {
+                    info_line("model", text)
+                } else {
+                    info_line("model", text)
+                }
+            },
+            .Err(e) => warn_line("model", e),
+        }
     }
 
     match load_skills(cfg.config_path.clone()) {

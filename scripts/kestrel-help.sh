@@ -32,9 +32,20 @@ Natural requests
   "focus firefox" / "switch to firefox" / "go to files"
   "type hello world"             Inject text via wtype/xdotool/ydotool
 
-Optional planner
-----------------
-  Set planner_command in ~/.config/kestrel/config.toml. The command receives
+Optional planner and model providers
+------------------------------------
+  No model is used by default (model_provider = "none").
+  Built-in providers call the planner through local curl and environment keys:
+    openai      gpt-6.2-sol       OPENAI_API_KEY       api.openai.com/v1
+    anthropic   claude-sonnet-5-6 ANTHROPIC_API_KEY    api.anthropic.com/v1/messages
+    gemini      gemini-4-hydrogen GEMINI_API_KEY       generativelanguage.googleapis.com
+    deepseek    deepseek-flash    DEEPSEEK_API_KEY     api.deepseek.com
+    openrouter  deepseek/deepseek-v4.1-flash  OPENROUTER_API_KEY
+    groq/together/fireworks/mistral/xai/cerebras, openai_compatible
+    local: ollama (qwen3:8b), lmstudio, llamacpp, vllm (no API key)
+  Config keys: model_provider, model_name, model_base_url, model_api_key_env.
+  Choose models with model_name; override keys with model_api_key_env.
+  planner_command takes precedence over model_provider. Its command receives
   KESTREL_TRANSCRIPT (plus KESTREL_SCREENSHOT / KESTREL_SCREEN_TEXT /
   KESTREL_ACCESSIBILITY_TEXT when planner_screen_context = true) and prints
   JSON: {"action":"skill","phrase":"..."} or focus_window, window, type, open,

@@ -1,7 +1,7 @@
 /// Command-line parsing and configuration for Kestrel.
 namespace kestrel
 
-pub const VERSION: str = "0.2.3"
+pub const VERSION: str = "0.3.0"
 
 pub const USAGE: str = r#"kestrel - fast, local-first voice layer for Linux
 
@@ -52,6 +52,14 @@ OPTIONS:
     --planner-command <CMD> Optional local/cloud planner command (JSON stdout)
     --planner-screen-context Capture screen/AT-SPI context before planner calls
     --planner-allow-shell Allow planner {"action":"shell"} requests
+    --model-provider <NAME> Built-in model provider: none, openai, anthropic,
+                        gemini, deepseek, openrouter, groq, together, fireworks,
+                        mistral, xai, cerebras, openai_compatible, ollama,
+                        lmstudio, llamacpp, or vllm
+    --model-name <MODEL> Override the provider's model id
+    --model-base-url <URL> Override the provider API base URL
+    --model-api-key-env <VAR> Environment variable holding the API key
+    --no-model          Disable model providers (deterministic skills only)
     --status            Show whether the listener is running, paused or stopped
     --pause             Pause wake/skill detection in the running listener
     --resume            Resume wake/skill detection in the running listener
@@ -63,7 +71,22 @@ CONFIGURATION:
 
     Keys: asr_model_dir, device, terminal, energy_gate, cooldown, wake_phrase,
           yield_to_hex, dry_run, debug, planner_command, planner_screen_context,
-          planner_allow_shell. CLI flags override file values.
+          planner_allow_shell, model_provider, model_name, model_base_url,
+          model_api_key_env. CLI flags override file values.
+
+    Model providers (optional; none by default):
+      OpenAI       model_provider = "openai"       OPENAI_API_KEY
+      Anthropic    model_provider = "anthropic"    ANTHROPIC_API_KEY
+      Gemini       model_provider = "gemini"       GEMINI_API_KEY
+      DeepSeek     model_provider = "deepseek"     DEEPSEEK_API_KEY
+      OpenRouter   model_provider = "openrouter"   OPENROUTER_API_KEY
+      Groq/Together/Fireworks/Mistral/xAI/Cerebras and custom
+                   OpenAI-compatible endpoints also supported.
+      Local models: ollama (localhost:11434), lmstudio (1234), llamacpp (8080),
+                    vllm (8000); no API key required by default.
+      Set model_name to choose a model; model_base_url overrides the endpoint;
+      model_api_key_env overrides the env var name. A non-empty
+      planner_command takes precedence over model_provider.
     `[[skills]]` sections add custom local skills (matched in the transcript):
         [[skills]]
         name = "notes"
@@ -119,6 +142,10 @@ pub struct Config {
     pub planner_command: str
     pub planner_screen_context: bool
     pub planner_allow_shell: bool
+    pub model_provider: str
+    pub model_name: str
+    pub model_base_url: str
+    pub model_api_key_env: str
     pub config_path: str
     pub run_text: str
 }
@@ -201,6 +228,10 @@ pub fn default_config() -> Config needs { std.sys.Env } {
         planner_command: "",
         planner_screen_context: false,
         planner_allow_shell: false,
+        model_provider: "none".clone(),
+        model_name: "",
+        model_base_url: "",
+        model_api_key_env: "",
         config_path: "",
         run_text: "",
     }
@@ -411,6 +442,30 @@ pub fn apply_config_text(mut cfg: Config, text: str) -> Result<(), str> {
                 .Some(v) => v,
                 .None => return .Err(config_error(line_no, "planner_allow_shell must be true or false")),
             }
+        } else if key == "model_provider" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.model_provider = value
+        } else if key == "model_name" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.model_name = value
+        } else if key == "model_base_url" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.model_base_url = value
+        } else if key == "model_api_key_env" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.model_api_key_env = value
         } else if key == "yield_to_hex" {
             let value: str = match parse_config_string(raw_value) {
                 .Ok(v) => v,
@@ -589,6 +644,33 @@ pub fn parse_args(args: Vec<str>) -> Result<ParsedCommand, str> needs { std.sys.
         } else if flag == "--planner-allow-shell" {
             cfg.planner_allow_shell = true
             i += 1u64
+        } else if flag == "--no-model" {
+            cfg.model_provider = "none".clone()
+            i += 1u64
+        } else if flag == "--model-provider" {
+            if i + 1u64 >= args.len() {
+                return .Err("--model-provider requires a value")
+            }
+            cfg.model_provider = args[i + 1u64].clone()
+            i += 2u64
+        } else if flag == "--model-name" {
+            if i + 1u64 >= args.len() {
+                return .Err("--model-name requires a value")
+            }
+            cfg.model_name = args[i + 1u64].clone()
+            i += 2u64
+        } else if flag == "--model-base-url" {
+            if i + 1u64 >= args.len() {
+                return .Err("--model-base-url requires a value")
+            }
+            cfg.model_base_url = args[i + 1u64].clone()
+            i += 2u64
+        } else if flag == "--model-api-key-env" {
+            if i + 1u64 >= args.len() {
+                return .Err("--model-api-key-env requires a value")
+            }
+            cfg.model_api_key_env = args[i + 1u64].clone()
+            i += 2u64
         } else if flag == "--device" {
             if i + 1u64 >= args.len() {
                 return .Err("--device requires a value")

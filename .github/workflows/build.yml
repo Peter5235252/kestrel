@@ -18,7 +18,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ca-certificates curl tar bzip2 clang
+            ca-certificates curl tar bzip2 clang python3
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
         run: bash scripts/fetch-deps.sh
 
       - name: Shell syntax
-        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh tests/planner_desktop_test.sh
+        run: bash -n scripts/kestrel-help.sh scripts/fetch-deps.sh scripts/service-managers.sh install.sh tests/service_managers_test.sh tests/screen_context_test.sh tests/planner_desktop_test.sh tests/provider_test.sh
 
       - name: Service manager tests
         run: bash tests/service_managers_test.sh
@@ -73,6 +73,9 @@ jobs:
 
       - name: Planner/desktop test
         run: bash tests/planner_desktop_test.sh ./dist/kestrel
+
+      - name: Model provider test
+        run: bash tests/provider_test.sh ./dist/kestrel
 
       - name: Streaming ASR test (2026 model)
         run: |

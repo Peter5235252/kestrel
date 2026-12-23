@@ -1,0 +1,85 @@
+namespace kestrel
+
+fn spec_ok(cfg: Config) -> ProviderSpec {
+    match resolve_provider(cfg) {
+        .Ok(spec) => spec,
+        .Err(_) => {
+            assert false
+            ProviderSpec { name: "", protocol: .None, base_url: "", model: "", key_env: "", requires_key: false, local: false }
+        },
+    }
+}
+
+test "normalizes provider names" {
+    assert normalize_provider_name("OpenAI") == "openai"
+    assert normalize_provider_name("claude") == "anthropic"
+    assert normalize_provider_name("google") == "gemini"
+    assert normalize_provider_name("openai-compatible") == "openai_compatible"
+    assert normalize_provider_name("llama.cpp") == "llamacpp"
+    assert normalize_provider_name("local") == "ollama"
+    assert normalize_provider_name("off") == "none"
+}
+
+test "resolves late-2026 provider defaults and overrides" {
+    provide { std.sys.Host } {
+        let cfg: Config = default_config()
+        let none_spec: ProviderSpec = spec_ok(cfg.clone())
+        assert none_spec.protocol is .None
+
+        cfg.model_provider = "openai".clone()
+        let openai: ProviderSpec = spec_ok(cfg.clone())
+        assert openai.model == "gpt-6.2-sol"
+        assert openai.base_url == "https://api.openai.com/v1"
+        assert openai.key_env == "OPENAI_API_KEY"
+        assert endpoint_for(openai) == "https://api.openai.com/v1/chat/completions"
+
+        cfg.model_provider = "anthropic".clone()
+        let anthropic: ProviderSpec = spec_ok(cfg.clone())
+        assert anthropic.model == "claude-sonnet-5-6"
+        assert endpoint_for(anthropic) == "https://api.anthropic.com/v1/messages"
+
+        cfg.model_provider = "gemini".clone()
+        let gemini: ProviderSpec = spec_ok(cfg.clone())
+        assert gemini.model == "gemini-4-hydrogen"
+        assert endpoint_for(gemini).ends_with("/v1beta/models/gemini-4-hydrogen:generateContent")
+
+        cfg.model_provider = "deepseek".clone()
+        let deepseek: ProviderSpec = spec_ok(cfg.clone())
+        assert deepseek.model == "deepseek-flash"
+        assert deepseek.base_url == "https://api.deepseek.com"
+
+        cfg.model_provider = "ollama".clone()
+        let ollama: ProviderSpec = spec_ok(cfg.clone())
+        assert ollama.local
+        assert ollama.model == "qwen3:8b"
+        assert !ollama.requires_key
+
+        cfg.model_provider = "openai".clone()
+        cfg.model_name = "custom-model".clone()
+        cfg.model_base_url = "http://localhost:9999/v1".clone()
+        cfg.model_api_key_env = "MY_CUSTOM_KEY".clone()
+        let custom: ProviderSpec = spec_ok(cfg)
+        assert custom.model == "custom-model"
+        assert custom.base_url == "http://localhost:9999/v1"
+        assert custom.key_env == "MY_CUSTOM_KEY"
+    }
+}
+
+test "escapes JSON and extracts fenced plan objects" {
+    assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+    let text: str = "Here is the plan:\n```json\n{\"action\":\"notify\",\"text\":\"hi\"}\n```\n"
+    let obj: str = extract_json_object(text)
+    assert obj == "{\"action\":\"notify\",\"text\":\"hi\"}"
+    assert parse_plan(obj) is .Ok(plan) && plan.action is .Notify
+    assert extract_json_object("no json here") == "no json here"
+}
+
+test "parses provider response formats" {
+    let openai: str = "{\"choices\":[{\"message\":{\"content\":\"{\\\"action\\\":\\\"notify\\\",\\\"text\\\":\\\"openai ok\\\"}\"}}]}"
+    assert parse_provider_response(.OpenAiChat, openai) is .Ok("{\"action\":\"notify\",\"text\":\"openai ok\"}")
+    let anthropic: str = "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"action\\\":\\\"notify\\\",\\\"text\\\":\\\"claude ok\\\"}\"}]}"
+    assert parse_provider_response(.Anthropic, anthropic) is .Ok("{\"action\":\"notify\",\"text\":\"claude ok\"}")
+    let gemini: str = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"action\\\":\\\"notify\\\",\\\"text\\\":\\\"gemini ok\\\"}\"}]}}]}"
+    assert parse_provider_response(.Gemini, gemini) is .Ok("{\"action\":\"notify\",\"text\":\"gemini ok\"}")
+    assert parse_provider_response(.OpenAiChat, "not json").is_err()
+}
