@@ -1,0 +1,167 @@
+/// Direct Blood FFI bindings to sherpa-onnx's streaming recognizer (v2.0.4).
+namespace kestrel
+
+@repr(C) @derive(Copy)
+pub struct OnlineTransducerConfig {
+    pub encoder: u64
+    pub decoder: u64
+    pub joiner: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct OnlineParaformerConfig {
+    pub encoder: u64
+    pub decoder: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct OnlineSingleModelConfig {
+    pub model: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct KaldiModelConfig {
+    pub model_dir: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct OnlineModelConfig {
+    pub transducer: OnlineTransducerConfig
+    pub paraformer: OnlineParaformerConfig
+    pub zipformer2_ctc: OnlineSingleModelConfig
+    pub tokens: u64
+    pub num_threads: i32
+    pub provider: u64
+    pub debug: i32
+    pub model_type: u64
+    pub modeling_unit: u64
+    pub bpe_vocab: u64
+    pub tokens_buf: u64
+    pub tokens_buf_size: i32
+    pub nemo_ctc: OnlineSingleModelConfig
+    pub t_one_ctc: OnlineSingleModelConfig
+    pub kaldi: KaldiModelConfig
+}
+
+@repr(C) @derive(Copy)
+pub struct FeatureConfig {
+    pub sample_rate: i32
+    pub feature_dim: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct OnlineCtcFstDecoderConfig {
+    pub graph: u64
+    pub max_active: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct HomophoneReplacerConfig {
+    pub dict_dir: u64
+    pub lexicon: u64
+    pub rule_fsts: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct OnlineRecognizerConfig {
+    pub feat_config: FeatureConfig
+    pub model_config: OnlineModelConfig
+    pub decoding_method: u64
+    pub max_active_paths: i32
+    pub enable_endpoint: i32
+    pub rule1_min_trailing_silence: f32
+    pub rule2_min_trailing_silence: f32
+    pub rule3_min_utterance_length: f32
+    pub hotwords_file: u64
+    pub hotwords_score: f32
+    pub ctc_fst_decoder_config: OnlineCtcFstDecoderConfig
+    pub rule_fsts: u64
+    pub rule_fars: u64
+    pub blank_penalty: f32
+    pub hotwords_buf: u64
+    pub hotwords_buf_size: i32
+    pub hr: HomophoneReplacerConfig
+}
+
+pub extern service SherpaFfi {
+    fn create_recognizer(mut config: OnlineRecognizerConfig) -> Option<std.ffi.MutPtr<u8>> = "SherpaOnnxCreateOnlineRecognizer";
+    fn destroy_recognizer(recognizer: std.ffi.MutPtr<u8>) = "SherpaOnnxDestroyOnlineRecognizer";
+    fn create_stream(recognizer: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "SherpaOnnxCreateOnlineStream";
+    fn destroy_stream(stream: std.ffi.MutPtr<u8>) = "SherpaOnnxDestroyOnlineStream";
+    fn accept(stream: std.ffi.MutPtr<u8>, sample_rate: i32, samples: [f32]) = "SherpaOnnxOnlineStreamAcceptWaveform";
+    fn ready(recognizer: std.ffi.MutPtr<u8>, stream: std.ffi.MutPtr<u8>) -> i32 = "SherpaOnnxIsOnlineStreamReady";
+    fn decode(recognizer: std.ffi.MutPtr<u8>, stream: std.ffi.MutPtr<u8>) = "SherpaOnnxDecodeOnlineStream";
+    fn result_json(recognizer: std.ffi.MutPtr<u8>, stream: std.ffi.MutPtr<u8>) -> Option<std.ffi.CStr> = "SherpaOnnxGetOnlineStreamResultAsJson";
+    fn destroy_result_json(json: std.ffi.CStr) = "SherpaOnnxDestroyOnlineStreamResultJson";
+    fn is_endpoint(recognizer: std.ffi.MutPtr<u8>, stream: std.ffi.MutPtr<u8>) -> i32 = "SherpaOnnxOnlineStreamIsEndpoint";
+    fn reset(recognizer: std.ffi.MutPtr<u8>, stream: std.ffi.MutPtr<u8>) = "SherpaOnnxOnlineStreamReset";
+}
+
+fn empty_transducer() -> OnlineTransducerConfig {
+    OnlineTransducerConfig { encoder: 0u64, decoder: 0u64, joiner: 0u64 }
+}
+
+fn empty_paraformer() -> OnlineParaformerConfig {
+    OnlineParaformerConfig { encoder: 0u64, decoder: 0u64 }
+}
+
+fn empty_single() -> OnlineSingleModelConfig {
+    OnlineSingleModelConfig { model: 0u64 }
+}
+
+fn empty_kaldi() -> KaldiModelConfig {
+    KaldiModelConfig { model_dir: 0u64 }
+}
+
+fn empty_ctc_fst() -> OnlineCtcFstDecoderConfig {
+    OnlineCtcFstDecoderConfig { graph: 0u64, max_active: 0i32 }
+}
+
+fn empty_hr() -> HomophoneReplacerConfig {
+    HomophoneReplacerConfig { dict_dir: 0u64, lexicon: 0u64, rule_fsts: 0u64 }
+}
+
+pub fn make_recognizer_config(
+    encoder: u64,
+    decoder: u64,
+    joiner: u64,
+    tokens: u64,
+    provider: u64,
+    decoding_method: u64,
+) -> OnlineRecognizerConfig {
+    OnlineRecognizerConfig {
+        feat_config: FeatureConfig { sample_rate: 16000i32, feature_dim: 80i32 },
+        model_config: OnlineModelConfig {
+            transducer: OnlineTransducerConfig { encoder, decoder, joiner },
+            paraformer: empty_paraformer(),
+            zipformer2_ctc: empty_single(),
+            tokens,
+            num_threads: 1i32,
+            provider,
+            debug: 0i32,
+            model_type: 0u64,
+            modeling_unit: 0u64,
+            bpe_vocab: 0u64,
+            tokens_buf: 0u64,
+            tokens_buf_size: 0i32,
+            nemo_ctc: empty_single(),
+            t_one_ctc: empty_single(),
+            kaldi: empty_kaldi(),
+        },
+        decoding_method,
+        max_active_paths: 4i32,
+        enable_endpoint: 1i32,
+        rule1_min_trailing_silence: 2.4f32,
+        rule2_min_trailing_silence: 1.2f32,
+        rule3_min_utterance_length: 20.0f32,
+        hotwords_file: 0u64,
+        hotwords_score: 0.0f32,
+        ctc_fst_decoder_config: empty_ctc_fst(),
+        rule_fsts: 0u64,
+        rule_fars: 0u64,
+        blank_penalty: 0.0f32,
+        hotwords_buf: 0u64,
+        hotwords_buf_size: 0i32,
+        hr: empty_hr(),
+    }
+}

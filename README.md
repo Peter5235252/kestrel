@@ -7,7 +7,7 @@ local skills without any LLM or network call, and reaches for screen and
 accessibility context only when a request needs it.
 
 Written in [Blood](https://blood-lang.org), Anomaly's memory-safe systems
-language, with a minimal C boundary for microphone capture and sherpa-onnx.
+language. The streaming ASR binding, WAV reader and child reaping are pure Blood; the only C file left is the miniaudio microphone-capture bridge.
 Successor to the archived
 [opencode-voice](https://github.com/Peter5235252/opencode-voice).
 
@@ -15,7 +15,7 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.2.2
+## What works in 0.2.3
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
@@ -378,7 +378,7 @@ missing optional tools are warnings.
 - **Structured Linux desktop control:** window-manager and accessibility
   adapters for both Wayland and X11, not macOS-only accessibility scripting.
 - **Tiny Blood binary:** no Electron, no Python runtime; C is used only for
-  audio capture and sherpa-onnx 2.0.4.
+  miniaudio microphone capture (sherpa-onnx 2.0.4 is called directly from Blood).
 - **Extensible by plain files:** custom skill phrases and commands in one TOML
   file; optional planner behind a strict JSON action protocol.
 - **Works on real Linux desktops:** rootless init support, checksummed releases,
@@ -407,14 +407,15 @@ missing optional tools are warnings.
 | File | Purpose |
 | --- | --- |
 | `main.blood` | listener loop, ASR wake/skill matching, dispatch, CLI entrypoint |
-| `asr.blood`, `native/asr_shim.c` | streaming ASR wrapper + WAV/shared-lib shim |
+| `asr.blood`, `sherpa.blood` | streaming ASR via direct Blood FFI to sherpa-onnx 2.0.4 |
+| `wav.blood` | pure-Blood WAV reader + offline ASR test mode |
 | `skills.blood` | built-in skill registry, custom `[[skills]]`, transcript matching |
 | `planner.blood` | plan JSON parsing, planner invocation, natural templates |
 | `desktop.blood`, `actions.blood`, `screen.blood` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR |
 | `config.blood`, `control.blood`, `diagnostics.blood`, `notify.blood` | config/CLI, control files, doctor/calibrate, HUD notifications |
 | `launcher.blood`, `opencode.blood`, `hex.blood`, `help.blood`, `wav.blood` | terminal launching, integrations, help, WAV test |
-| `gate.blood`, `audio.blood`, `ffi.blood` | RMS gate, audio capture, FFI boundary |
-| `native/audio.c`, `native/process.c` | minimal C boundary |
+| `gate.blood`, `audio.blood`, `ffi.blood` | RMS gate, audio capture, FFI boundary + Blood child reaping |
+| `native/audio.c` | only remaining C file: miniaudio microphone-capture bridge |
 
 ## Build
 
@@ -443,8 +444,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
 ## Uninstall

@@ -1,78 +1,111 @@
-/// Offline WAV test mode: feeds a WAV through the streaming ASR wake/skill pipeline.
+/// Pure-Blood WAV reader and offline ASR wake/skill test mode.
 namespace kestrel
 
-@derive(Copy)
 pub struct Wave {
-    pub handle: std.ffi.MutPtr<u8>
     pub sample_rate: u32
     pub length: u32
+    pub samples: Vec<f32>
 }
 
-pub fn Wave.open(path: str) -> Result<Wave, str> needs { std.mem.Arena, VoiceFfi } {
-    let result: std.Result<Option<std.ffi.MutPtr<u8>>, std.Malformed> = try {
-        let c_path: std.ffi.CStr = std.ffi.CStr.from_str(path)?
-        .Ok(VoiceFfi.ov_wave_read(c_path))
+fn ascii_at(bytes: Vec<u8>, pos: u64, tag: str) -> bool {
+    if pos + tag.len() > bytes.len() { return false }
+    for i in 0..tag.len() {
+        if bytes[pos + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+pub fn Wave.open(path: str) -> Result<Wave, str> needs { std.sys.Fs } {
+    let raw: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(path, 64u64 * 1024u64 * 1024u64)?
     } catch {
-        std.Malformed { .. } => .Err(std.Malformed { at: 0 }),
+        std.sys.IoError { .. } => return .Err("could not read WAV file: ${path}"),
     }
-    let opened: Option<std.ffi.MutPtr<u8>> = match result {
-        .Ok(h) => h,
-        .Err(_) => return .Err("WAV path contains a NUL byte"),
+    let bytes: Vec<u8> = std.bytes.Bytes.into_vec(move raw)
+    if bytes.len() < 12u64 || !ascii_at(bytes, 0u64, "RIFF") || !ascii_at(bytes, 8u64, "WAVE") {
+        return .Err("not a RIFF/WAVE file: ${path}")
     }
-    let handle: std.ffi.MutPtr<u8> = match opened {
-        .Some(h) => h,
-        .None => return .Err("could not read WAV file: ${path}"),
+    let view: [u8] = bytes.view_of()
+    let format_tag: u16 = 0u16
+    let channels: u16 = 0u16
+    let sample_rate: u32 = 0u32
+    let bits: u16 = 0u16
+    let data_offset: u64 = 0u64
+    let data_size: u64 = 0u64
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let chunk_size: u64 = std.bytes.load_u32_le(view, pos + 4u64).to_u64()
+        let data_start: u64 = pos + 8u64
+        if ascii_at(bytes, pos, "fmt ") && data_start + 16u64 <= bytes.len() {
+            format_tag = std.bytes.load_u16_le(view, data_start)
+            channels = std.bytes.load_u16_le(view, data_start + 2u64)
+            sample_rate = std.bytes.load_u32_le(view, data_start + 4u64)
+            bits = std.bytes.load_u16_le(view, data_start + 14u64)
+        } else if ascii_at(bytes, pos, "data") {
+            data_offset = data_start
+            let available: u64 = if data_start <= bytes.len() { bytes.len() - data_start } else { 0u64 }
+            data_size = if chunk_size < available { chunk_size } else { available }
+            break
+        }
+        let padded: u64 = chunk_size + (chunk_size & 1u64)
+        if data_start + padded < data_start { break }
+        pos = data_start + padded
     }
-    let rate: i32 = VoiceFfi.ov_wave_rate(handle)
-    let length: i32 = VoiceFfi.ov_wave_len(handle)
+    if data_offset == 0u64 && data_size == 0u64 {
+        return .Err("WAV file has no data chunk: ${path}")
+    }
+    if format_tag != 1u16 {
+        return .Err("unsupported WAV format (expected PCM): ${path}")
+    }
+    if channels != 1u16 {
+        return .Err("unsupported WAV channel count (expected mono): ${path}")
+    }
+    if bits != 16u16 {
+        return .Err("unsupported WAV bit depth (expected 16-bit PCM): ${path}")
+    }
+    if sample_rate == 0u32 {
+        return .Err("WAV file has an invalid sample rate")
+    }
+    let count: u64 = data_size / 2u64
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    let i: u64 = 0u64
+    while i < count {
+        let raw16: u16 = std.bytes.load_u16_le(view, data_offset + i * 2u64)
+        let value: f32 = if raw16 >= 32768u16 {
+            (raw16.to_f32() - 65536.0f32) / 32768.0f32
+        } else {
+            raw16.to_f32() / 32768.0f32
+        }
+        samples.push(value)
+        i += 1u64
+    }
     .Ok(Wave {
-        handle,
-        sample_rate: if rate < 0 { 0u32 } else { rate.to_u32() },
-        length: if length < 0 { 0u32 } else { length.to_u32() },
+        sample_rate,
+        length: count.to_u32(),
+        samples,
     })
-}
-
-pub fn Wave.read_chunk(wave: Wave, offset: u32, mut out: [f32]) -> u32 needs { VoiceFfi } {
-    let n: i32 = VoiceFfi.ov_wave_copy(wave.handle, offset.to_i32(), mut out)
-    if n <= 0 { 0u32 } else { n.to_u32() }
-}
-
-pub fn Wave.close(wave: Wave) needs { VoiceFfi } {
-    VoiceFfi.ov_wave_free(wave.handle)
 }
 
 fn print_line(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out("${line}\n") catch { std.sys.IoError { .. } => () }
 }
 
-pub fn run_wav(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
+pub fn run_wav(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, SherpaFfi } {
     let wave: Wave = Wave.open(cfg.wav)?
-    if wave.sample_rate == 0 {
-        wave.close()
-        return .Err("WAV file has an invalid sample rate")
-    }
     if !asr_model_available(cfg.asr_model_dir) {
-        wave.close()
         return .Err("streaming ASR model not found in ${cfg.asr_model_dir}")
     }
     let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
-    let asr: Asr = match Asr.new(cfg.asr_model_dir.clone()) {
-        .Ok(a) => a,
-        .Err(e) => {
-            wave.close()
-            return .Err(e)
-        },
-    }
+    let asr: Asr = Asr.new(cfg.asr_model_dir.clone())?
     let result: Result<(), str> = run_wav_loop(cfg, wave, asr, skills.view_of())
     asr.close()
-    wave.close()
     result
 }
 
-fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, VoiceFfi } {
+fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<(), str> needs { std.sys.Host, std.mem.Arena, SherpaFfi } {
     let sample_rate: u32 = wave.sample_rate
     let padding: u64 = sample_rate.to_u64() * 2u64
-    let total: u64 = wave.length.to_u64() + padding
+    let total: u64 = wave.samples.len() + padding
     let chunk_buf: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
     let elapsed_ns: u64 = 0u64
     let listening_until_ns: u64 = 0u64
@@ -82,13 +115,17 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
     while offset < total {
         let end: u64 = if offset + AUDIO_CHUNK > total { total } else { offset + AUDIO_CHUNK }
         let count: u64 = end - offset
-        let copied: u32 = 0u32
-        if offset < wave.length.to_u64() {
-            let want: u64 = if count > AUDIO_CHUNK { AUDIO_CHUNK } else { count }
-            copied = wave.read_chunk(offset.to_u32(), mut chunk_buf)
-            if copied.to_u64() > want { copied = want.to_u32() }
+        let copied: u64 = if offset < wave.samples.len() {
+            let remaining: u64 = wave.samples.len() - offset
+            let want: u64 = if count > remaining { remaining } else { count }
+            for j in 0..want {
+                chunk_buf[j] = wave.samples[offset + j]
+            }
+            want
+        } else {
+            0u64
         }
-        let i: u64 = copied.to_u64()
+        let i: u64 = copied
         while i < count {
             chunk_buf[i] = 0.0
             i += 1u64

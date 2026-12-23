@@ -1,5 +1,10 @@
-/// Native FFI boundary: miniaudio capture and sherpa-onnx streaming ASR.
+/// Native FFI boundary: miniaudio capture, child reaping, and C string helpers.
 namespace kestrel
+
+@repr(C)
+pub struct WaitStatus {
+    pub value: i32
+}
 
 pub extern service VoiceFfi {
     fn ov_audio_probe_new(mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "ov_audio_probe_new";
@@ -19,28 +24,7 @@ pub extern service VoiceFfi {
     fn ov_audio_capture_sample_rate(cap: std.ffi.MutPtr<u8>) -> u32 = "ov_audio_capture_sample_rate";
     fn ov_audio_capture_close(cap: std.ffi.MutPtr<u8>) = "ov_audio_capture_close";
 
-    fn ov_wave_read(path: std.ffi.CStr) -> Option<std.ffi.MutPtr<u8>> = "ov_wave_read";
-    fn ov_wave_rate(wave: std.ffi.MutPtr<u8>) -> i32 = "ov_wave_rate";
-    fn ov_wave_len(wave: std.ffi.MutPtr<u8>) -> i32 = "ov_wave_len";
-    fn ov_wave_copy(wave: std.ffi.MutPtr<u8>, offset: i32, mut out: [f32]) -> i32 = "ov_wave_copy";
-    fn ov_wave_free(wave: std.ffi.MutPtr<u8>) = "ov_wave_free";
-
-    fn ov_reap_children() = "ov_reap_children";
-
-    fn ov_asr_create(
-        encoder: std.ffi.CStr,
-        decoder: std.ffi.CStr,
-        joiner: std.ffi.CStr,
-        tokens: std.ffi.CStr,
-    ) -> Option<std.ffi.MutPtr<u8>> = "ov_asr_create";
-    fn ov_asr_accept(
-        asr: std.ffi.MutPtr<u8>,
-        sample_rate: i32,
-        samples: [f32],
-        mut out: [u8],
-    ) -> i32 = "ov_asr_accept";
-    fn ov_asr_reset(asr: std.ffi.MutPtr<u8>) = "ov_asr_reset";
-    fn ov_asr_free(asr: std.ffi.MutPtr<u8>) = "ov_asr_free";
+    fn waitpid(pid: i32, mut status: WaitStatus, options: i32) -> i32 = "waitpid";
 }
 
 /// Reads a NUL-terminated C buffer into an owned Blood string.
@@ -62,5 +46,8 @@ pub fn logf(msg: str) needs { std.sys.Stdio } {
 
 /// Reaps exited detached terminal/browser children so the service leaks no zombies.
 pub fn reap_detached_children() needs { VoiceFfi } {
-    VoiceFfi.ov_reap_children()
+    let status: WaitStatus = WaitStatus { value: 0 }
+    // WNOHANG is 1 on Linux; loop until no exited child remains.
+    while VoiceFfi.waitpid(-1, mut status, 1) > 0 {
+    }
 }
