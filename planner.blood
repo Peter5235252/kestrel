@@ -179,127 +179,153 @@ pub fn extract_after_prefix(text: str, prefix: str) -> Option<str> {
     if rest.is_empty() { .None } else { .Some(rest) }
 }
 
-fn execute_plan(cfg: Config, skills: [Skill], plan: Plan) -> bool needs { std.sys.Host } {
+fn execute_plan(cfg: Config, skills: [Skill], plan: Plan) -> Result<Option<str>, str> needs { std.sys.Host } {
     match plan.action {
         .Skill => {
             match find_skill_by_phrase(skills, plan.phrase.clone()) {
                 .Some(index) => {
                     logf("planner selected skill: ${skills[index].name} (${skills[index].phrase})")
-                    let _ = execute_skill(skills, index, cfg)
-                    true
+                    match execute_skill(skills, index, cfg) {
+                        .Ok(_) => .Ok(.None),
+                        .Err(e) => .Err(e),
+                    }
                 },
-                .None => {
-                    logf("planner selected unknown skill: ${plan.phrase}")
-                    false
-                },
+                .None => .Err("planner selected unknown skill: ${plan.phrase}"),
             }
         },
         .FocusWindow => {
             match window_focus(plan.query.clone()) {
                 .Ok(()) => {
                     logf("focused window matching \"${plan.query}\"")
-                    true
+                    .Ok(.None)
                 },
                 .Err(e) => {
                     logf("focus window failed: ${e}")
-                    false
+                    .Err(e)
                 },
             }
         },
         .WindowNext => {
             match window_cycle(true) {
-                .Ok(()) => { logf("focused next window"); true },
-                .Err(e) => { logf("next window failed: ${e}"); false },
+                .Ok(()) => { logf("focused next window"); .Ok(.None) },
+                .Err(e) => { logf("next window failed: ${e}"); .Err(e) },
             }
         },
         .WindowPrevious => {
             match window_cycle(false) {
-                .Ok(()) => { logf("focused previous window"); true },
-                .Err(e) => { logf("previous window failed: ${e}"); false },
+                .Ok(()) => { logf("focused previous window"); .Ok(.None) },
+                .Err(e) => { logf("previous window failed: ${e}"); .Err(e) },
             }
         },
         .WindowClose => {
             match window_close_active() {
-                .Ok(()) => { logf("closed the active window"); true },
-                .Err(e) => { logf("close window failed: ${e}"); false },
+                .Ok(()) => { logf("closed the active window"); .Ok(.None) },
+                .Err(e) => { logf("close window failed: ${e}"); .Err(e) },
             }
         },
         .TypeText => {
             match type_text(plan.text.clone()) {
-                .Ok(()) => { logf("typed planner text (${plan.text.len()} chars)"); true },
-                .Err(e) => { logf("type text failed: ${e}"); false },
+                .Ok(()) => { logf("typed planner text (${plan.text.len()} chars)"); .Ok(.None) },
+                .Err(e) => { logf("type text failed: ${e}"); .Err(e) },
             }
         },
         .Open => {
             match launch_with_xdg(plan.target.clone(), plan.target.clone()) {
-                .Ok(by) => { logf("opened ${plan.target} via ${by}"); true },
-                .Err(e) => { logf("open failed: ${e}"); false },
+                .Ok(by) => { logf("opened ${plan.target} via ${by}"); .Ok(.None) },
+                .Err(e) => { logf("open failed: ${e}"); .Err(e) },
             }
         },
         .Notify => {
             logf("planner: ${plan.text}")
-            send_summary("Kestrel", plan.text)
-            true
+            .Ok(.Some(plan.text.clone()))
         },
         .Shell => {
             if !cfg.planner_allow_shell {
                 logf("planner requested a shell command but planner_allow_shell is false")
-                return false
+                return .Err("planner requested a shell command but planner_allow_shell is false".clone())
             }
             if cfg.dry_run {
                 logf("dry run: planner shell command: ${plan.command}")
-                return true
+                return .Ok(.None)
             }
             let args: Vec<str> = Vec.with_capacity(2u64)
             args.push("-c".clone())
             args.push(plan.command.clone())
             match spawn_detached("/bin/sh", args, home_dir()) {
-                .Ok(_) => { logf("ran planner shell command"); true },
-                .Err(e) => { logf("planner shell failed: ${std.text.show(e)}"); false },
+                .Ok(_) => { logf("ran planner shell command"); .Ok(.None) },
+                .Err(e) => { let msg: str = "planner shell failed: ${std.text.show(e)}"; logf(msg.clone()); .Err(msg) },
             }
         },
         .None => {
-            if !plan.text.is_empty() { logf("planner: ${plan.text}") }
-            true
+            if !plan.text.is_empty() {
+                logf("planner: ${plan.text}")
+                .Ok(.Some(plan.text.clone()))
+            } else {
+                .Ok(.Some("No action taken.".clone()))
+            }
         },
     }
 }
 
+pub struct HandleOutcome {
+    pub handled: bool
+    pub message: str
+}
+
+pub fn planner_configured(cfg: Config) -> bool {
+    if !cfg.planner_command.trim().is_empty() { return true }
+    normalize_provider_name(cfg.model_provider.clone()) != "none"
+}
+
 /// Handles natural desktop templates and optional planner fallback for a transcript
 /// that did not match a configured skill phrase.
-pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> bool needs { std.sys.Host } {
+pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> Result<HandleOutcome, str> needs { std.sys.Host } {
     let trimmed: str = transcript.trim()
-    if trimmed.is_empty() { return false }
+    if trimmed.is_empty() {
+        return .Ok(HandleOutcome { handled: false, message: "" })
+    }
 
     let focus_prefixes: [str; 3] = ["focus", "switch to", "go to"]
     for prefix in focus_prefixes {
         if extract_after_prefix(trimmed, prefix) is .Some(query) {
             if cfg.dry_run {
                 logf("dry run: would focus window matching \"${query}\"")
-                return true
+                return .Ok(HandleOutcome { handled: true, message: "Would focus window \"${query}\" (dry run)".clone() })
             }
             match window_focus(query.clone()) {
-                .Ok(()) => { logf("focused window matching \"${query}\""); return true },
-                .Err(e) => { logf("focus window failed: ${e}"); return true },
+                .Ok(()) => {
+                    logf("focused window matching \"${query}\"")
+                    return .Ok(HandleOutcome { handled: true, message: "Focused window \"${query}\"".clone() })
+                },
+                .Err(e) => {
+                    logf("focus window failed: ${e}")
+                    return .Err(e)
+                },
             }
         }
     }
     if extract_after_prefix(trimmed, "type") is .Some(value) {
         if cfg.dry_run {
             logf("dry run: would type ${value.len()} chars")
-            return true
+            return .Ok(HandleOutcome { handled: true, message: "Would type ${value.len()} characters (dry run)".clone() })
         }
         match type_text(value) {
-            .Ok(()) => { logf("typed text"); return true },
-            .Err(e) => { logf("type failed: ${e}"); return true },
+            .Ok(()) => {
+                logf("typed text")
+                return .Ok(HandleOutcome { handled: true, message: "Typed text".clone() })
+            },
+            .Err(e) => {
+                logf("type failed: ${e}")
+                return .Err(e)
+            },
         }
     }
 
+    if !planner_configured(cfg) {
+        return .Ok(HandleOutcome { handled: false, message: "" })
+    }
     let use_planner_command: bool = !cfg.planner_command.trim().is_empty()
     let provider_name: str = normalize_provider_name(cfg.model_provider.clone())
-    if !use_planner_command && provider_name == "none" {
-        return false
-    }
     let screen_path: str = ""
     let screen_text_path: str = ""
     let a11y_path: str = ""
@@ -323,7 +349,7 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> bool n
             .Ok(out) => out,
             .Err(e) => {
                 logf("planner failed: ${e}")
-                return true
+                return .Err(e)
             },
         }
     } else {
@@ -332,7 +358,7 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> bool n
             .Ok(out) => out,
             .Err(e) => {
                 logf("planner failed: ${e}")
-                return true
+                return .Err(e)
             },
         }
     }
@@ -345,9 +371,11 @@ pub fn handle_unmatched(cfg: Config, skills: [Skill], transcript: str) -> bool n
         .Ok(p) => p,
         .Err(e) => {
             logf("planner response error: ${e}")
-            return true
+            return .Err(e)
         },
     }
-    let _ = execute_plan(cfg, skills, plan)
-    true
+    match execute_plan(cfg, skills, plan) {
+        .Ok(message) => .Ok(HandleOutcome { handled: true, message: message ?? "" }),
+        .Err(e) => .Err(e),
+    }
 }

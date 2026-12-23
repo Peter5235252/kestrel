@@ -1,4 +1,4 @@
-.TH KESTREL 1 "2026-12-23" "kestrel 0.3.0" "User Commands"
+.TH KESTREL 1 "2026-12-23" "kestrel 0.4.0" "User Commands"
 .SH NAME
 kestrel \- fast, local-first voice layer for Linux (X11 and Wayland)
 .SH SYNOPSIS
@@ -74,7 +74,8 @@ Input device name (case-insensitive substring).
 Terminal emulator to use, or \fBauto\fR to clear a pin.
 .TP
 .B \-\-energy-gate \fIRMS\fR
-Skip ASR decoding below this RMS (0 disables, default 0.003).
+Base RMS gate for wake decoding; adapts upward to the room noise floor
+(0 disables, default 0.003).
 .TP
 .B \-\-cooldown \fISECS\fR
 Ignore repeated commands for this long (default 3).
@@ -122,10 +123,19 @@ Natural templates: \fBfocus <window>\fR, \fBswitch to <window>\fR,
 .SH CONFIGURATION
 Default file: \fI~/.config/kestrel/config.toml\fR.
 Keys: \fBasr_model_dir\fR, \fBdevice\fR, \fBterminal\fR, \fBenergy_gate\fR,
-\fBcooldown\fR, \fBwake_phrase\fR, \fByield_to_hex\fR, \fBdry_run\fR,
+\fBcooldown\fR, \fBwake_phrase\fR, \fBwake_aliases\fR, \fByield_to_hex\fR, \fBdry_run\fR,
 \fBplanner_command\fR, \fBplanner_screen_context\fR, \fBplanner_allow_shell\fR,
 \fBmodel_provider\fR, \fBmodel_name\fR, \fBmodel_base_url\fR,
 \fBmodel_api_key_env\fR.
+.PP
+The listening window lasts five seconds of silence after the last speech,
+not five seconds from the wake phrase. Wake and command may be spoken in one
+breath. \fBwake_aliases\fR is a comma-separated list of additional wake
+phrases (default \fBKestrel\fR). Wake phrases are hotword-biased and matched
+with tolerance for small ASR spelling errors. Planner calls, OCR and desktop
+actions run in a detached worker; the audio loop never blocks on them.
+Notifications and sound cues report wake, completion, failure and unmatched
+requests.
 .PP
 Model providers are opt-in; the default is \fBnone\fR (deterministic local
 skills only). Built-in providers: OpenAI (gpt-6.2-sol, \fBOPENAI_API_KEY\fR),

@@ -1,4 +1,6 @@
-/// Tiny RMS gate in front of the always-on wake-word spotter.
+/// Adaptive RMS gate in front of the always-on wake-word spotter. The configured
+/// threshold is a floor; a slowly tracked room-noise floor raises it so steady
+/// background noise stops being decoded as Chinese/English hallucinations.
 namespace kestrel
 
 @derive(std.Eq, Copy)
@@ -12,6 +14,7 @@ pub enum GateAction {
 /// decoding for a second of silence so pauses inside a phrase do not split it.
 pub struct WakeGate {
     pub threshold: f32
+    pub noise_floor: f32
     pub preroll: Vec<f32>
     pub preroll_cap: u64
     pub quiet_samples: u64
@@ -23,12 +26,33 @@ pub fn WakeGate.new(sample_rate: u32, threshold: f32) -> WakeGate {
     let sr: u32 = if sample_rate < 8000 { 8000 } else { sample_rate }
     WakeGate {
         threshold,
+        noise_floor: 0.0f32,
         preroll: Vec.with_capacity(sr.to_u64() / 2u64),
         preroll_cap: sr.to_u64() / 2u64,
         quiet_samples: 0u64,
         quiet_limit: sr.to_u64(),
         active: false,
     }
+}
+
+/// Effective trigger level: the configured base threshold or 3x the tracked
+/// noise floor, whichever is higher, capped at 0.05 so loud rooms stay usable.
+pub fn effective_threshold(g: WakeGate) -> f32 {
+    if g.threshold <= 0.0f32 { return 0.0f32 }
+    let adaptive: f32 = g.noise_floor * 3.0f32
+    let capped: f32 = if adaptive > 0.05f32 { 0.05f32 } else { adaptive }
+    if g.threshold > capped { g.threshold } else { capped }
+}
+
+fn update_noise_floor(mut g: WakeGate, rms: f32) {
+    // Drop quickly toward quiet frames, rise slowly through speech/noise so a
+    // short utterance cannot raise the gate enough to cut itself off.
+    if rms < g.noise_floor {
+        g.noise_floor += 0.20f32 * (rms - g.noise_floor)
+    } else {
+        g.noise_floor += 0.015f32 * (rms - g.noise_floor)
+    }
+    if g.noise_floor < 0.0f32 { g.noise_floor = 0.0f32 }
 }
 
 pub fn audio_rms(samples: [f32]) -> f32 {
@@ -68,8 +92,10 @@ pub fn WakeGate.filter(mut g: WakeGate, samples: [f32]) -> (GateAction, Vec<f32>
     }
 
     let rms: f32 = audio_rms(samples)
+    update_noise_floor(mut g, rms)
+    let threshold: f32 = effective_threshold(g)
     if !g.active {
-        if rms < g.threshold {
+        if rms < threshold {
             push_preroll(mut g, samples)
             return (.Skip, Vec.new<f32>())
         }
@@ -82,7 +108,7 @@ pub fn WakeGate.filter(mut g: WakeGate, samples: [f32]) -> (GateAction, Vec<f32>
         return (.Feed, out)
     }
 
-    if rms >= g.threshold {
+    if rms >= threshold {
         g.quiet_samples = 0
     } else {
         g.quiet_samples += samples.len()

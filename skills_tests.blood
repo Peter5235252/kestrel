@@ -101,3 +101,39 @@ test "rejects conflicting or malformed custom skills" {
         try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
     }
 }
+
+test "wake matching tolerates small ASR spelling errors and aliases" {
+    assert wake_remainder("Hey Kestrel open terminal", "Hey Kestrel") is .Some("open terminal")
+    assert wake_remainder("hey, kestral, open terminal", "Hey Kestrel") is .Some("open terminal")
+    assert wake_remainder("hey kestrels", "Hey Kestrel") is .Some("")
+    assert wake_remainder("Hey Kestrel", "Hey Kestrel") is .Some("")
+    assert wake_remainder("hello there", "Hey Kestrel") is .None
+    assert wake_remainder_any("Kestrel open browser", "Hey Kestrel", "Kestrel") is .Some("open browser")
+    assert wake_remainder_any("hey castrel open browser", "Hey Kestrel", "Kestrel, Castrel") is .Some("open browser")
+    assert text_contains_wake("so hey kestrel what time is it", "Hey Kestrel", "Kestrel")
+    let aliases: Vec<str> = wake_phrases("Hey Kestrel", "Kestrel, hey kestrel, , ")
+    assert aliases.len() == 2u64
+    assert wake_hotword_text("Hey Kestrel", "Kestrel, castrel") == "HEY KESTREL\nKESTREL\nCASTREL\n"
+}
+
+test "only leading skill phrases are deterministic commands" {
+    let skills: Vec<Skill> = match builtin_skills() {
+        .Ok(list) => list,
+        .Err(_) => {
+            assert false
+            Vec.new<Skill>()
+        },
+    }
+    let terminal: u64 = find_leading_skill(skills.view_of(), "open terminal") ?? 999u64
+    assert terminal < skills.len()
+    assert skills[terminal].action is .Terminal
+    let longer: u64 = find_leading_skill(skills.view_of(), "open terminal please") ?? 999u64
+    assert longer < skills.len()
+    assert skills[longer].action is .Terminal
+    assert find_leading_skill(skills.view_of(), "what is my browser") is .None
+    assert find_leading_skill(skills.view_of(), "please open terminal") is .None
+    assert find_leading_skill(skills.view_of(), "how do I mute this") is .None
+    let pause: u64 = find_leading_skill(skills.view_of(), "pause the music") ?? 999u64
+    assert pause < skills.len()
+    assert skills[pause].action is .MediaPlayPause
+}

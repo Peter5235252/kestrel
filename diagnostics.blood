@@ -36,6 +36,10 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
         failures += 1u64
     } else if asr_model_available(cfg.asr_model_dir) {
         ok_line("asr", "${cfg.asr_model_dir} (streaming 2026 model)")
+        match ensure_bpe_vocab(cfg.asr_model_dir.clone()) {
+            .Some(_) => info_line("hotwords", "wake phrases will be hotword-biased (bpe.vocab ready)"),
+            .None => warn_line("hotwords", "bpe.model/bpe.vocab missing; wake detection uses greedy ASR without hotwords"),
+        }
     } else {
         fail_line("asr", "streaming ASR model not found in ${cfg.asr_model_dir}; run install.sh")
         failures += 1u64
@@ -116,7 +120,7 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
     }
 
     match load_skills(cfg.config_path.clone()) {
-        .Ok(skills) => ok_line("skills", "${skills.len()} phrase(s) ready (wake phrase: \"${cfg.wake_phrase}\")"),
+        .Ok(skills) => ok_line("skills", "${skills.len()} phrase(s) ready (wake phrase: \"${cfg.wake_phrase}\"; aliases: \"${cfg.wake_aliases}\")"),
         .Err(e) => {
             fail_line("skills", e)
             failures += 1u64
@@ -140,7 +144,7 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host, std.mem.Arena, VoiceF
 
     match std.sys.which("notify-send", std.sys.WhichMode.AllowScripts) {
         .Some(path) => ok_line("notify", path),
-        .None => warn_line("notify", "notify-send not found; skills still work without the countdown"),
+        .None => warn_line("notify", "notify-send not found; skills and actions still work, but feedback is limited to logs"),
     }
 
     match std.sys.which("tesseract", std.sys.WhichMode.AllowScripts) {

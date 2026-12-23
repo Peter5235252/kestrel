@@ -31,6 +31,10 @@ CONFIG
 OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" XDG_STATE_HOME="${TMP}/state" "${BIN}" --config "${TMP}/config.toml" run "do something" 2>&1)"
 printf '%s\n' "${OUT}" | grep -q "planned: do something" || { echo "planner transcript/notify failed: ${OUT}" >&2; exit 1; }
 
+# Worker mode runs the planner off the audio loop and reports the planned message.
+OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" XDG_STATE_HOME="${TMP}/state" "${BIN}" --config "${TMP}/config.toml" --execute "do something" 2>&1)"
+printf '%s\n' "${OUT}" | grep -q "planned: do something" || { echo "worker planner failed: ${OUT}" >&2; exit 1; }
+
 # X11 window focus via wmctrl.
 stub wmctrl
 OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" DISPLAY=:0 "${BIN}" --no-config run "focus firefox" 2>&1)"
@@ -58,5 +62,17 @@ grep -q "xdotool key alt+Tab" "${TMP}/calls.log" || { echo "xdotool cycle not ca
 OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" DISPLAY=:0 "${BIN}" --no-config run "close window" 2>&1)"
 printf '%s\n' "${OUT}" | grep -q "close window" || { echo "close window failed: ${OUT}" >&2; exit 1; }
 grep -q "xdotool key alt+F4" "${TMP}/calls.log" || { echo "xdotool close not called" >&2; exit 1; }
+
+# Detached action worker mode: deterministic leading skills run without a planner.
+OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" XDG_STATE_HOME="${TMP}/state" "${BIN}" --no-config --dry-run --execute "open terminal" 2>&1)"
+printf '%s\n' "${OUT}" | grep -q "dry run: would open a terminal" || { echo "execute skill failed: ${OUT}" >&2; exit 1; }
+
+# A generic word buried in a sentence must not trigger a skill; with no planner
+# it is reported as unmatched and exits non-zero instead of silently doing nothing.
+if OUT="$(PATH="${TMP}/bin:/usr/bin:/bin" XDG_STATE_HOME="${TMP}/state" "${BIN}" --no-config --execute "what is my browser" 2>&1)"; then
+    echo "unmatched execute unexpectedly succeeded: ${OUT}" >&2
+    exit 1
+fi
+printf '%s\n' "${OUT}" | grep -q "unmatched: what is my browser" || { echo "unmatched feedback missing: ${OUT}" >&2; exit 1; }
 
 printf 'planner/desktop tests passed\n'

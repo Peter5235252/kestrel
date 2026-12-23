@@ -47,22 +47,39 @@ pub fn asr_model_available(model_dir: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-pub fn Asr.new(model_dir: str) -> Result<Asr, str> needs { std.sys.Fs, std.mem.Arena, SherpaFfi } {
+pub fn Asr.new(model_dir: str, hotwords: str) -> Result<Asr, str> needs { std.sys.Fs, std.sys.Env, std.mem.Arena, SherpaFfi } {
     let encoder: str = match model_file(model_dir, ASR_ENCODER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
     let decoder: str = match model_file(model_dir, ASR_DECODER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
     let joiner: str = match model_file(model_dir, ASR_JOINER_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
     let tokens: str = match model_file(model_dir, ASR_TOKENS_FILE) { .Ok(p) => p, .Err(e) => return .Err(e) }
 
+    let bpe_path: Option<str> = if hotwords.trim().is_empty() {
+        .None
+    } else {
+        ensure_bpe_vocab(model_dir.clone())
+    }
+    let biased: bool = bpe_path is .Some(_)
+    let bpe_text: str = match bpe_path {
+        .Some(path) => path,
+        .None => "",
+    }
+    let hotword_text: str = if biased { hotwords.clone() } else { "".clone() }
     let created: std.Result<Option<std.ffi.MutPtr<u8>>, std.Malformed> = try {
         let c_encoder: std.ffi.CStr = std.ffi.CStr.from_str(encoder)?
         let c_decoder: std.ffi.CStr = std.ffi.CStr.from_str(decoder)?
         let c_joiner: std.ffi.CStr = std.ffi.CStr.from_str(joiner)?
         let c_tokens: std.ffi.CStr = std.ffi.CStr.from_str(tokens)?
         let c_provider: std.ffi.CStr = std.ffi.CStr.from_str("cpu")?
-        let c_decoding: std.ffi.CStr = std.ffi.CStr.from_str("greedy_search")?
+        let decoding_method: str = if biased { "modified_beam_search" } else { "greedy_search" }
+        let c_decoding: std.ffi.CStr = std.ffi.CStr.from_str(decoding_method)?
+        let unit_text: str = if biased { "bpe" } else { "" }
+        let c_unit: std.ffi.CStr = std.ffi.CStr.from_str(unit_text)?
+        let c_bpe: std.ffi.CStr = std.ffi.CStr.from_str(bpe_text.clone())?
+        let c_hotwords: std.ffi.CStr = std.ffi.CStr.from_str(hotword_text.clone())?
         let config: OnlineRecognizerConfig = make_recognizer_config(
             c_encoder.as_ptr(), c_decoder.as_ptr(), c_joiner.as_ptr(), c_tokens.as_ptr(),
-            c_provider.as_ptr(), c_decoding.as_ptr(),
+            c_provider.as_ptr(), c_decoding.as_ptr(), c_unit.as_ptr(), c_bpe.as_ptr(),
+            c_hotwords.as_ptr(), if biased { hotword_text.len().to_i32() } else { 0i32 },
         )
         .Ok(SherpaFfi.create_recognizer(mut config))
     } catch {
@@ -139,7 +156,7 @@ pub fn run_transcribe(model_dir: str, wav_path: str) -> Result<(), str> needs { 
     if wave.sample_rate == 0u32 {
         return .Err("WAV file has an invalid sample rate")
     }
-    let asr: Asr = Asr.new(model_dir)?
+    let asr: Asr = Asr.new(model_dir, "")?
     let chunk: [f32] = std.slice.new<f32>(AUDIO_CHUNK, 0.0)
     let offset: u64 = 0u64
     let last_text: str = ""

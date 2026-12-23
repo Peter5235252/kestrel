@@ -527,6 +527,39 @@ pub fn spawn_detached(program: str, args: Vec<str>, cwd: str) -> Result<(), std.
     }
 }
 
+/// Spawns a detached worker that keeps inheriting stdout/stderr, so its log
+/// lines still reach the service journal while the listener stays in its
+/// audio loop. Used for planner calls, screen OCR and desktop actions.
+pub fn spawn_worker(program: str, args: Vec<str>, cwd: str) -> Result<(), std.sys.IoError> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for arg in args.view_of() { std.sys.arg(mut cmd, arg) }
+    if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let spawn_res: std.Result<std.sys.IoChild, std.sys.IoError> = try {
+        std.Result.Ok(std.sys.spawn_io(cmd, options)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    let child: std.sys.IoChild = match spawn_res {
+        .Ok(c) => c,
+        .Err(e) => return .Err(e),
+    }
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { value: _ } => .Ok(()),
+        std.Result.Err { error: std.sys.IoDetachError { child: leftover, error } } => {
+            std.sys.IoChild.abort(move leftover)
+            .Err(error)
+        },
+    }
+}
+
 fn launch_firefox(url: str) -> Result<str, str> needs { std.sys.Host } {
     let firefox: str = match find_in_path("firefox") {
         .Some(p) => p,

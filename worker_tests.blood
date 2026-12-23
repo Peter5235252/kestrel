@@ -1,0 +1,30 @@
+namespace kestrel
+
+test "detached action worker inherits stdio and runs independently" {
+    provide { std.sys.Host } {
+        let path: str = "/tmp/kestrel-worker-test-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove(path.clone())? } catch { std.sys.IoError { .. } => () }
+        let args: Vec<str> = Vec.with_capacity(2u64)
+        args.push("-c".clone())
+        args.push("echo worker-ok > ${path}".clone())
+        match spawn_worker("/bin/sh", args, "/tmp") {
+            .Ok(()) => {},
+            .Err(_) => assert false,
+        }
+        let i: u64 = 0u64
+        while i < 100u64 {
+            let ready: bool = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+            if ready { break }
+            std.time.sleep(std.time.millis(10))
+            i += 1u64
+        }
+        let content: str = try {
+            std.sys.Fs.read_text(path.clone())?
+        } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        assert content.trim() == "worker-ok"
+        let _ = try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => () }
+    }
+}

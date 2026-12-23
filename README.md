@@ -15,13 +15,18 @@ Successor to the archived
 > locally, built-in actions run locally, and screen/AT-SPI context is captured
 > on demand.
 
-## What works in 0.3.0
+## What works in 0.4.0
 
 - **Local streaming ASR** — sherpa-onnx **2.0.4** with the **2026 X-ASR 480 ms
   int8 streaming transducer** model (English + Chinese, punctuation). Partial
   transcripts drive wake detection and skill matching.
-- **Local wake phrase “Hey Kestrel”** — configurable; wake and command can be
-  spoken in one breath.
+- **Reliable local wake phrase “Hey Kestrel”** — configurable `wake_phrase`
+  plus comma-separated `wake_aliases` (default `Kestrel`). The wake phrases are
+  hotword-biased in sherpa-onnx (`modified_beam_search` with `bpe.model`
+  exported automatically to `bpe.vocab`) and matched with tolerance for small
+  ASR spelling mistakes. An adaptive RMS gate tracks the room-noise floor, so
+  steady background noise stops triggering Chinese/English ASR hallucinations.
+  Wake and command can be spoken in one breath.
 - **41 built-in skill phrases** for common Linux actions: terminal, browser,
   files, lock, media, volume, screenshots, OCR screen context, window control,
   Hex/OpenCode, cancel.
@@ -48,8 +53,13 @@ Successor to the archived
   - Clipboard: `wl-copy` (Wayland), `xclip` (X11).
   - Accessibility: AT-SPI over D-Bus via `busctl` or `gdbus` (fixed-box or
     systemd distros).
-- **Notification HUD** — live partial transcript and countdown updates in a
-  replace-in-place desktop notification (works on X11 and Wayland desktops).
+- **Non-blocking listener + always-on feedback** — the audio loop only captures
+  audio, runs local ASR and spawns a detached action worker (`--execute`).
+  Planner HTTP calls, OCR, desktop actions and cooldowns never block wake
+  detection. A non-blocking notification and optional sound cue fire on wake;
+  the worker reports completion, failure, or an unmatched request. The
+  listening window lasts five seconds of silence after the last speech, and
+  deterministic skills only match when they lead the command.
 - **Listener control** — `status`, `pause`, `resume`, `doctor`, `calibrate`,
   `--list-skills`, `--dry-run`, `kestrel run "<text>"`, `kestrel transcribe <wav>`.
 - **Every Linux init** — rootless systemd, runit, OpenRC 0.60+, dinit, s6,
@@ -61,7 +71,8 @@ Successor to the archived
 
 - Linux desktop with PipeWire, PulseAudio, or ALSA
 - A supported terminal emulator for terminal / OpenCode skills
-- `libnotify` (`notify-send`) for the HUD/countdown (optional)
+- `libnotify` (`notify-send`) for wake/result notifications (optional)
+- `canberra-gtk-play`, `paplay` or `pw-play` for sound cues (optional)
 - `curl` only if using built-in cloud/local model providers
 - `sha256sum` for verified installs
 - Optional per-skill tools:
@@ -424,12 +435,20 @@ Voice phrases above do the same and copy OCR text to the clipboard via
 adapters, screenshot/OCR tools, and AT-SPI availability. On Wayland with
 XWayland, X11 tools may also work for XWayland windows.
 
-## HUD
+## Feedback and responsiveness
 
-The listening window uses a replace-in-place desktop notification: countdown,
-live partial transcript, and status updates. It works on both X11 and Wayland
-desktop notification daemons via `notify-send`. No GPU overlay or compositor
-extension is required.
+Wake shows a short “Listening…” notification and plays a sound cue when a
+sound theme player is available. Commands are handed to a detached `kestrel
+--execute` worker, so even a 60-second cloud planner call or OCR capture does
+not stall microphone processing. The worker sends a final notification (and
+sound cue) with the result, the planner reply, or the error. If no skill or
+planner can handle an utterance, or no command is heard during the listening
+window, Kestrel reports that explicitly instead of failing silently.
+
+The listener uses a file-based cooldown while a just-dispatched action starts:
+it keeps draining the microphone but skips wake decoding, so no audio backs up
+in the capture ring. Notifications are fire-and-forget from the audio loop.
+No GPU overlay or compositor extension is required.
 
 ## Configuration
 
@@ -444,6 +463,7 @@ terminal = "kitty"
 energy_gate = 0.003
 cooldown = 3
 wake_phrase = "Hey Kestrel"
+wake_aliases = "Kestrel"  # comma-separated extra wake phrases
 yield_to_hex = true
 planner_command = ""
 planner_screen_context = false
@@ -456,7 +476,13 @@ model_api_key_env = ""    # optional env-var name override
 
 `asr_model_dir = ""` disables ASR (the listener requires it, so that is mainly
 useful for doctor or CLI-only usage). `yield_to_hex = false` disables yielding
-while Hex is recording.
+while Hex is recording. `energy_gate` is the base threshold; Kestrel
+automatically raises the effective gate to three times the tracked room-noise
+floor (capped at 0.05), so run `kestrel calibrate` in a quiet room and use the
+suggested value as the floor. Set `energy_gate = 0` to disable the gate.
+`wake_aliases` adds alternative wake phrases; every wake phrase is also used
+for hotword biasing and fuzzy matching. The listening window is five seconds
+of silence after the last transcript update, not a hard deadline from wake.
 
 ## Listener control and diagnostics
 
@@ -493,46 +519,57 @@ missing optional tools are warnings.
 - **Extensible by plain files:** custom skill phrases and commands in one TOML
   file; optional planner behind a strict JSON action protocol.
 - **Works on real Linux desktops:** rootless init support, checksummed releases,
-  offline operation, notification HUD, low-power-friendly RMS gate.
+  offline operation, non-blocking notifications and actionable feedback, adaptive
+  noise-floor RMS gate, detached action workers.
 
 ## How it works
 
 1. `miniaudio` (`native/audio.c`) captures microphone audio into a ring buffer;
    Blood polls it non-blockingly.
-2. An RMS gate skips quiet audio and keeps a small preroll. Speech is fed to the
-   **2026 X-ASR streaming transducer** through sherpa-onnx 2.0.4.
-3. Partial transcripts are checked for the wake phrase and skill phrases. Wake +
-   command can be spoken in one breath. During the five-second listening window
-   the HUD shows the live transcript.
-4. A matched skill runs locally: terminal/browser/file launchers, media, volume,
-   lock, window control, screenshot, on-demand screen + accessibility context,
-   or a detached custom command.
+2. An adaptive RMS gate tracks the room-noise floor and skips quiet audio,
+   keeping a small preroll. Speech is fed to the **2026 X-ASR streaming
+   transducer** through sherpa-onnx 2.0.4, with the wake phrase and aliases as
+   hotwords (`modified_beam_search`). `bpe.blood` exports `bpe.model` to
+   `bpe.vocab` on first start when needed.
+3. Partial transcripts are checked for the wake phrase with exact token and
+   small-typo matching (including configured aliases). Wake + command can be
+   spoken in one breath. The five-second window is five seconds of silence
+   after the last transcript update; an endpoint is not required to dispatch.
+4. Deterministic skills only fire when they lead the command. A matched skill
+   is handed to a detached `kestrel --execute` worker, which runs it locally:
+   terminal/browser/file launchers, media, volume, lock, window control,
+   screenshot, on-demand screen + accessibility context, or a custom command.
 5. Unmatched transcripts go through natural templates (`focus`, `type`) and,
-   if configured, the optional planner. Planner actions are restricted to
-   known skills and structured desktop actions unless shell mode is enabled.
-6. Hex dictation pauses wake reactions while Hex is recording. The main loop
-   reaps detached children and polls pause/resume state every 200 ms.
+   if configured, the optional planner in the same worker. Planner actions are
+   restricted to known skills and structured desktop actions unless shell mode
+   is enabled. The listener drains the microphone during cooldown and never
+   blocks on HTTP, OCR, notifications or action execution.
+6. Every interaction gets feedback: wake notification + cue, final result or
+   error notification from the worker, and an explicit “didn't catch that”
+   message for timeout or unmatched requests. Hex dictation pauses wake
+   reactions while Hex is recording. The main loop reaps detached children and
+   polls pause/resume state every 200 ms.
 
 ## Blood workspace
 
 | File | Purpose |
 | --- | --- |
 | `main.blood` | listener loop, ASR wake/skill matching, dispatch, CLI entrypoint |
-| `asr.blood`, `sherpa.blood` | streaming ASR via direct Blood FFI to sherpa-onnx 2.0.4 |
+| `asr.blood`, `sherpa.blood`, `bpe.blood` | streaming ASR via direct Blood FFI to sherpa-onnx 2.0.4; automatic bpe.model → bpe.vocab export for hotwords |
 | `wav.blood` | pure-Blood WAV reader + offline ASR test mode |
-| `skills.blood` | built-in skill registry, custom `[[skills]]`, transcript matching |
+| `skills.blood` | built-in skill registry, custom `[[skills]]`, fuzzy wake and leading-skill matching |
 | `planner.blood` | plan JSON parsing, planner invocation, natural templates |
 | `desktop.blood`, `actions.blood`, `screen.blood` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR |
-| `config.blood`, `control.blood`, `diagnostics.blood`, `notify.blood` | config/CLI, control files, doctor/calibrate, HUD notifications |
+| `config.blood`, `control.blood`, `diagnostics.blood`, `notify.blood` | config/CLI, control files, doctor/calibrate, async notifications and sound cues |
 | `launcher.blood`, `opencode.blood`, `hex.blood`, `help.blood`, `wav.blood` | terminal launching, integrations, help, WAV test |
-| `gate.blood`, `audio.blood`, `ffi.blood` | RMS gate, audio capture, FFI boundary + Blood child reaping |
+| `gate.blood`, `audio.blood`, `ffi.blood` | adaptive noise-floor RMS gate, audio capture, FFI boundary + Blood child reaping |
 | `native/audio.c` | only remaining C file: miniaudio microphone-capture bridge |
 
 ## Build
 
 Builds run on GitHub Actions (Ubuntu 24.04, Blood 0.0.19, Clang). The workflow
 fetches and verifies pinned native deps (sherpa-onnx 2.0.4), runs `blood check`,
-54 Blood tests, shell service-manager/screen-context/planner-desktop/provider
+62 Blood tests, shell service-manager/screen-context/planner-desktop/provider
 tests, a real 2026-model streaming ASR transcribe test, builds, packages, and
 publishes checksummed release tarballs.
 
@@ -555,8 +592,8 @@ Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain
 Push a tag to publish a release:
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 ## Uninstall

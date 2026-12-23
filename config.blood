@@ -1,7 +1,7 @@
 /// Command-line parsing and configuration for Kestrel.
 namespace kestrel
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 pub const USAGE: str = r#"kestrel - fast, local-first voice layer for Linux
 
@@ -37,7 +37,7 @@ OPTIONS:
     --no-config         Ignore configuration files
     --device <NAME>     Input device name (case-insensitive substring)
     --terminal <NAME>   Terminal emulator to use (default: auto-detect)
-    --energy-gate <RMS> Skip wake decoding below this RMS (0 disables, default 0.003)
+    --energy-gate <RMS> Base RMS gate for wake decoding; adapts to room noise (0 disables, default 0.003)
     --cooldown <SECS>   Ignore repeated commands for this long (default 3)
     --wav <FILE>        Test a WAV file instead of listening to the microphone
     --dry-run           Detect and log, but do not execute skills or change state
@@ -70,9 +70,11 @@ CONFIGURATION:
     ~/.config/kestrel/config.toml (or $XDG_CONFIG_HOME/kestrel/config.toml)
 
     Keys: asr_model_dir, device, terminal, energy_gate, cooldown, wake_phrase,
-          yield_to_hex, dry_run, debug, planner_command, planner_screen_context,
-          planner_allow_shell, model_provider, model_name, model_base_url,
-          model_api_key_env. CLI flags override file values.
+          wake_aliases, yield_to_hex, dry_run, debug, planner_command,
+          planner_screen_context, planner_allow_shell, model_provider,
+          model_name, model_base_url, model_api_key_env. CLI flags override file
+          values. wake_aliases is a comma-separated list of extra wake phrases
+          (default "Kestrel"); fuzzy matching tolerates small ASR spelling errors.
 
     Model providers (optional; none by default):
       OpenAI       model_provider = "openai"       OPENAI_API_KEY
@@ -138,6 +140,7 @@ pub struct Config {
     pub yield_to_hex: bool
     pub calibrate_seconds: u64
     pub wake_phrase: str
+    pub wake_aliases: str
     pub asr_model_dir: str
     pub planner_command: str
     pub planner_screen_context: bool
@@ -164,6 +167,7 @@ pub enum CommandKind {
     ListSkills
     ScreenContext
     RunText
+    Execute
     Transcribe
 }
 
@@ -225,6 +229,7 @@ pub fn default_config() -> Config needs { std.sys.Env } {
         yield_to_hex: true,
         calibrate_seconds: DEFAULT_CALIBRATE_SECONDS,
         wake_phrase: DEFAULT_WAKE_PHRASE.clone(),
+        wake_aliases: "Kestrel".clone(),
         planner_command: "",
         planner_screen_context: false,
         planner_allow_shell: false,
@@ -412,6 +417,12 @@ pub fn apply_config_text(mut cfg: Config, text: str) -> Result<(), str> {
                 return .Err(config_error(line_no, "wake_phrase cannot be empty"))
             }
             cfg.wake_phrase = value
+        } else if key == "wake_aliases" {
+            let value: str = match parse_config_string(raw_value) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(config_error(line_no, e)),
+            }
+            cfg.wake_aliases = value
         } else if key == "asr_model_dir" {
             let value: str = match parse_config_string(raw_value) {
                 .Ok(v) => v,
@@ -617,6 +628,13 @@ pub fn parse_args(args: Vec<str>) -> Result<ParsedCommand, str> needs { std.sys.
             return .Ok(ParsedCommand { kind: .Version, config: cfg })
         } else if flag == "--list-devices" {
             return .Ok(ParsedCommand { kind: .ListDevices, config: cfg })
+        } else if flag == "--execute" {
+            if i + 1u64 >= args.len() {
+                return .Err("--execute requires a transcript")
+            }
+            kind = .Execute
+            cfg.run_text = args[i + 1u64].clone()
+            i += 2u64
         } else if flag == "--dry-run" {
             cfg.dry_run = true
             i += 1u64

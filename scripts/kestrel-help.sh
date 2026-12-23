@@ -7,7 +7,9 @@ cat <<'HELP'
 Kestrel - fast, local-first voice layer for Linux (X11 + Wayland)
 ================================================================
 
-  Say "Hey Kestrel", then a skill phrase or natural request within five seconds.
+  Say "Hey Kestrel", then a skill phrase or natural request. The listening
+  window stays open for five seconds of silence after speech, and the wake
+  phrase plus a command can be spoken in one breath.
 
 Built-in skills
 ---------------
@@ -31,6 +33,18 @@ Natural requests
 ----------------
   "focus firefox" / "switch to firefox" / "go to files"
   "type hello world"             Inject text via wtype/xdotool/ydotool
+
+Wake detection and feedback
+---------------------------
+  wake_phrase = "Hey Kestrel"    primary wake phrase
+  wake_aliases = "Kestrel"       comma-separated extra phrases
+  Hotword biasing is applied automatically for the wake phrase and aliases
+  (the model's bpe.model is exported once to bpe.vocab); matching tolerates
+  small ASR spelling errors. The RMS gate adapts to room noise, with
+  energy_gate as the quiet-room floor (0 disables the gate).
+  Kestrel shows a notification and plays a sound cue on wake, completion,
+  failure, and unmatched requests. Planner calls and desktop actions run in a
+  detached worker so listening stays responsive.
 
 Optional planner and model providers
 ------------------------------------

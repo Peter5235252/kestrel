@@ -1,0 +1,180 @@
+/// Export a SentencePiece `bpe.model` into the space-separated `bpe.vocab`
+/// file that sherpa-onnx expects for contextual hotword biasing.
+///
+/// The 2026 X-ASR model ships only `bpe.model`, not `bpe.vocab`. Parsing the
+/// small protobuf here keeps Kestrel dependency-free (no Python/sentencepiece)
+/// and makes hotword biasing work on every install after the first start.
+namespace kestrel
+
+fn read_varint(data: [u8], start: u64) -> (u64, u64) {
+    let value: u64 = 0u64
+    let shift: u64 = 0u64
+    let pos: u64 = start
+    while pos < data.len() && shift < 64u64 {
+        let byte: u8 = data[pos]
+        value |= (byte & 0x7fu8).to_u64() << shift
+        pos += 1u64
+        if (byte & 0x80u8) == 0u8 {
+            return (value, pos)
+        }
+        shift += 7u64
+    }
+    (value, data.len())
+}
+
+fn skip_proto_field(data: [u8], pos: u64, wire: u64) -> u64 {
+    if wire == 0u64 {
+        let (_, next) = read_varint(data, pos)
+        next
+    } else if wire == 1u64 {
+        if pos + 8u64 > data.len() { data.len() } else { pos + 8u64 }
+    } else if wire == 2u64 {
+        let (length, next) = read_varint(data, pos)
+        let end: u64 = next + length
+        if end > data.len() { data.len() } else { end }
+    } else if wire == 5u64 {
+        if pos + 4u64 > data.len() { data.len() } else { pos + 4u64 }
+    } else {
+        data.len()
+    }
+}
+
+fn append_bpe_piece(mut out: std.bytes.Bytes, data: [u8]) {
+    let pos: u64 = 0u64
+    let piece_start: u64 = 0u64
+    let piece_end: u64 = 0u64
+    let score_bits: u32 = 0u32
+    let has_piece: bool = false
+    let has_score: bool = false
+    while pos < data.len() {
+        let (key, after_key) = read_varint(data, pos)
+        let field: u64 = key >> 3u64
+        let wire: u64 = key & 7u64
+        if wire == 2u64 {
+            let (length, after_len) = read_varint(data, after_key)
+            let end: u64 = after_len + length
+            if end > data.len() { break }
+            if field == 1u64 {
+                piece_start = after_len
+                piece_end = end
+                has_piece = true
+            }
+            pos = end
+        } else if wire == 5u64 {
+            if after_key + 4u64 > data.len() { break }
+            if field == 2u64 {
+                score_bits = std.bytes.load_u32_le(data, after_key)
+                has_score = true
+            }
+            pos = after_key + 4u64
+        } else if wire == 0u64 {
+            let (_, next) = read_varint(data, after_key)
+            if next <= pos { break }
+            pos = next
+        } else if wire == 1u64 {
+            if after_key + 8u64 > data.len() { break }
+            pos = after_key + 8u64
+        } else {
+            break
+        }
+    }
+    if !has_piece { return }
+    let piece: str = try {
+        std.text.from_utf8_slice(data[piece_start..piece_end])?
+    } catch {
+        std.Malformed { .. } => return,
+    }
+    if piece.is_empty() || piece.contains(" ") || piece.contains("\n") || piece.contains("\t") {
+        return
+    }
+    out.push_str(piece)
+    out.push_byte(' ')
+    let score: f32 = if has_score { std.f32.from_bits(score_bits) } else { 0.0f32 }
+    out.push_str(std.text.fmt_f64_fixed(score.to_f64(), 6))
+    out.push_byte('\n')
+}
+
+/// Parses SentencePiece ModelProto bytes (repeated `pieces` field) and returns
+/// one `piece score` line per piece.
+pub fn parse_bpe_model(data: Vec<u8>) -> Result<str, str> {
+    if data.len() == 0u64 { return .Err("empty bpe.model".clone()) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let bytes: [u8] = data.view_of()
+    let pos: u64 = 0u64
+    let pieces: u64 = 0u64
+    while pos < bytes.len() {
+        let (key, after_key) = read_varint(bytes, pos)
+        if after_key <= pos { break }
+        let field: u64 = key >> 3u64
+        let wire: u64 = key & 7u64
+        if wire == 2u64 {
+            let (length, after_len) = read_varint(bytes, after_key)
+            let end: u64 = after_len + length
+            if end > bytes.len() { break }
+            if field == 1u64 {
+                append_bpe_piece(mut out, bytes[after_len..end])
+                pieces += 1u64
+            }
+            pos = end
+        } else {
+            let next: u64 = skip_proto_field(bytes, after_key, wire)
+            if next <= pos { break }
+            pos = next
+        }
+    }
+    if pieces == 0u64 {
+        return .Err("bpe.model contained no SentencePiece entries".clone())
+    }
+    try {
+        .Ok(out.to_str()?)
+    } catch {
+        std.Malformed { .. } => .Err("bpe.vocab is not valid UTF-8".clone()),
+    }
+}
+
+fn regular_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File && st.len > 0u64
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Returns a usable bpe.vocab path, exporting bpe.model when needed. Prefers
+/// the model directory, falling back to the user state directory when the
+/// model is installed read-only. Returns None for models without bpe.model.
+pub fn ensure_bpe_vocab(model_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let existing: str = std.path.join(model_dir, "bpe.vocab")
+    if regular_file(existing.clone()) { return .Some(existing) }
+    let model_path: str = std.path.join(model_dir, "bpe.model")
+    if !regular_file(model_path.clone()) { return .None }
+    let data: Vec<u8> = try {
+        std.sys.Fs.read(model_path.clone())?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let vocab: str = match parse_bpe_model(data) {
+        .Ok(text) => text,
+        .Err(_) => return .None,
+    }
+    let wrote_model_dir: bool = try {
+        std.sys.write_text(existing.clone(), vocab.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if wrote_model_dir {
+        return .Some(existing)
+    }
+    let dir: str = std.path.join(state_dir(), "asr")
+    ensure_dir_for(dir.clone())
+    let fallback: str = std.path.join(dir, "bpe.vocab")
+    let wrote_fallback: bool = try {
+        std.sys.write_text(fallback.clone(), vocab)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if wrote_fallback { .Some(fallback) } else { .None }
+}

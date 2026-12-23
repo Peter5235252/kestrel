@@ -41,41 +41,59 @@ pub fn listening_args_with_transcript(remaining: i32, notification_id: str, tran
     args
 }
 
-fn show_countdown(mut notice: ListeningNotice, remaining: i32) needs { std.sys.Host } {
-    let args: Vec<str> = listening_args_with_transcript(remaining, notice.notification_id, notice.transcript.clone())
-    let cmd: std.sys.Command = std.sys.command("notify-send")
-    for arg in args.view_of() {
-        std.sys.arg(mut cmd, arg)
+/// Plays a short desktop sound cue when a sound theme player is available.
+/// This is best-effort: notifications and logs remain the primary feedback.
+pub fn play_cue(kind: str) needs { std.sys.Host } {
+    let event: str = if kind == "error" {
+        "dialog-error"
+    } else if kind == "done" {
+        "complete"
+    } else {
+        "message"
     }
-    std.sys.timeout(mut cmd, 2_000_000_000u64)
-    let out_res: std.Result<std.sys.Output, std.sys.IoError> = try {
-        std.Result.Ok(std.sys.Process.run_status(cmd)?)
-    } catch {
-        e => std.Result.Err(e),
+    if std.sys.which("canberra-gtk-play", std.sys.WhichMode.AllowScripts) is .Some(program) {
+        let args: Vec<str> = Vec.with_capacity(2u64)
+        args.push("-i".clone())
+        args.push(event.clone())
+        let _ = spawn_detached(program, args, home_dir())
+        return
     }
-    let output: std.sys.Output = match out_res {
-        .Ok(o) => o,
-        .Err(_) => {
-            notice.active = false
-            return
-        },
+    let file_name: str = if kind == "error" {
+        "dialog-error.oga"
+    } else if kind == "done" {
+        "complete.oga"
+    } else {
+        "message.oga"
     }
-    match output.status {
-        std.sys.Exit.Code { code } => if code != 0u8 {
-            notice.active = false
-            return
-        },
-        _ => {
-            notice.active = false
-            return
-        },
-    }
-    let printed: str = output.stdout.trim()
-    if !printed.is_empty() {
-        notice.notification_id = printed
+    let candidates: [str; 2] = ["paplay", "pw-play"]
+    for player in candidates {
+        if std.sys.which(player, std.sys.WhichMode.AllowScripts) is .Some(program) {
+            let sound: str = "/usr/share/sounds/freedesktop/stereo/${file_name}"
+            let present: bool = try { std.sys.Fs.exists(sound.clone())? } catch { std.sys.IoError { .. } => false }
+            if present {
+                let args: Vec<str> = Vec.with_capacity(1u64)
+                args.push(sound)
+                let _ = spawn_detached(program, args, home_dir())
+                return
+            }
+        }
     }
 }
 
+/// Shows a notification without waiting for notify-send. Used from the audio
+/// loop and anywhere else that must never block on the desktop bus.
+pub fn send_summary_async(title: str, body: str, expire_ms: u64) needs { std.sys.Host } {
+    let args: Vec<str> = Vec.with_capacity(5u64)
+    args.push("--app-name=kestrel".clone())
+    args.push("--urgency=normal".clone())
+    args.push("--expire-time=${expire_ms}")
+    args.push(title.clone())
+    args.push(body.clone())
+    let _ = spawn_detached("notify-send", args, home_dir())
+}
+
+/// Starts the listening HUD. The notification is fire-and-forget; the audio
+/// loop only updates the in-memory state and never spawns a blocking helper.
 pub fn ListeningNotice.start(seconds: i32) -> ListeningNotice needs { std.sys.Host } {
     let notice: ListeningNotice = ListeningNotice {
         active: seconds > 0,
@@ -89,35 +107,25 @@ pub fn ListeningNotice.start(seconds: i32) -> ListeningNotice needs { std.sys.Ho
         notice.active = false
         return notice
     }
-    show_countdown(mut notice, seconds)
-    if notice.active {
-        notice.next_update_ns = std.sys.Clock.now() + 1_000_000_000u64
-        notice.remaining = seconds - 1
-    }
+    send_summary_async("Kestrel", listening_body(seconds), seconds.to_u64() * 1000u64)
     notice
 }
 
-pub fn ListeningNotice.tick(mut notice: ListeningNotice, now_ns: u64) needs { std.sys.Host } {
+pub fn ListeningNotice.tick(mut notice: ListeningNotice, now_ns: u64) {
     if !notice.active || notice.remaining < 1 || now_ns < notice.next_update_ns {
         return
     }
-    let shown_remaining: i32 = notice.remaining
-    show_countdown(mut notice, shown_remaining)
-    notice.remaining -= 1
-    notice.next_update_ns = notice.next_update_ns + 1_000_000_000u64
-    if notice.remaining < 1 {
-        notice.active = false
-    }
+    if notice.remaining > 0 { notice.remaining -= 1 }
+    notice.next_update_ns = now_ns + 1_000_000_000u64
+    if notice.remaining < 1 { notice.active = false }
 }
 
-pub fn ListeningNotice.update_transcript(mut notice: ListeningNotice, text: str, now_ns: u64) needs { std.sys.Host } {
-    if !notice.active || text == notice.transcript || now_ns < notice.transcript_next_ns {
+pub fn ListeningNotice.update_transcript(mut notice: ListeningNotice, text: str, now_ns: u64) {
+    let _ = now_ns
+    if !notice.active || text == notice.transcript {
         return
     }
     notice.transcript = text.clone()
-    let shown_remaining: i32 = if notice.remaining < 1 { 1 } else { notice.remaining }
-    show_countdown(mut notice, shown_remaining)
-    notice.transcript_next_ns = now_ns + 250_000_000u64
 }
 
 pub fn ListeningNotice.cancel(mut notice: ListeningNotice) {
@@ -126,7 +134,8 @@ pub fn ListeningNotice.cancel(mut notice: ListeningNotice) {
     notice.transcript = ""
 }
 
-/// Shows a short summary notification (used by the spoken "status" command).
+/// Shows a short summary notification synchronously. Used by the detached
+/// action worker (off the audio loop) and by planner-driven notifications.
 pub fn send_summary(title: str, body: str) needs { std.sys.Host } {
     let cmd: std.sys.Command = std.sys.command("notify-send")
     std.sys.arg(mut cmd, "--app-name=kestrel")

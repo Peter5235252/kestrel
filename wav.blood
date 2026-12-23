@@ -96,7 +96,8 @@ pub fn run_wav(cfg: Config) -> Result<(), str> needs { std.sys.Host, std.mem.Are
         return .Err("streaming ASR model not found in ${cfg.asr_model_dir}")
     }
     let skills: Vec<Skill> = load_skills(cfg.config_path.clone())?
-    let asr: Asr = Asr.new(cfg.asr_model_dir.clone())?
+    let hotwords: str = wake_hotword_text(cfg.wake_phrase.clone(), cfg.wake_aliases.clone())
+    let asr: Asr = Asr.new(cfg.asr_model_dir.clone(), hotwords)?
     let result: Result<(), str> = run_wav_loop(cfg, wave, asr, skills.view_of())
     asr.close()
     result
@@ -132,28 +133,43 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
         }
         let samples: [f32] = chunk_buf[0..count]
         let update: AsrUpdate = asr.accept(sample_rate, samples)
+        let changed: bool = !update.text.is_empty() && update.text != transcript
         if !update.text.is_empty() { transcript = update.text.clone() }
 
-        if !listening {
-            if text_contains_phrase(transcript.clone(), cfg.wake_phrase.clone()) {
-                print_line("detected: ${cfg.wake_phrase} (listening)")
-                listening = true
-                listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
-            }
-        }
         if listening {
-            if find_skill_in_text(skills, transcript.clone()) is .Some(index) {
+            if changed { listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS }
+            let command: str = command_from_transcript(cfg, transcript)
+            if !command.is_empty() && find_leading_skill(skills, command.clone()) is .Some(index) {
                 print_line("detected: ${skills[index].name} (${skills[index].phrase})")
                 return .Ok(())
             }
             if update.endpoint {
-                let remainder: str = strip_leading_phrase(transcript.clone(), cfg.wake_phrase.clone())
-                if !remainder.trim().is_empty() {
-                    print_line("transcript: ${remainder}")
+                if command.is_empty() {
+                    print_line("wake only; still listening")
+                    transcript = ""
+                    asr.reset()
+                    listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
+                } else {
+                    print_line("transcript: ${command}")
+                    print_line("no skill detected")
+                    return .Ok(())
                 }
-                transcript = ""
-                asr.reset()
-                if elapsed_ns >= listening_until_ns || remainder.trim().is_empty() {
+            }
+        } else if wake_remainder_any(transcript.clone(), cfg.wake_phrase.clone(), cfg.wake_aliases.clone()) is .Some(remainder) {
+            print_line("detected: ${cfg.wake_phrase} (listening)")
+            listening = true
+            listening_until_ns = elapsed_ns + LISTEN_WINDOW_NS
+            let command: str = remainder.trim()
+            if !command.is_empty() && find_leading_skill(skills, command.clone()) is .Some(index) {
+                print_line("detected: ${skills[index].name} (${skills[index].phrase})")
+                return .Ok(())
+            }
+            if update.endpoint {
+                if command.is_empty() {
+                    transcript = ""
+                    asr.reset()
+                } else {
+                    print_line("transcript: ${command}")
                     print_line("no skill detected")
                     return .Ok(())
                 }
@@ -165,7 +181,13 @@ fn run_wav_loop(cfg: Config, wave: Wave, asr: Asr, skills: [Skill]) -> Result<()
 
         elapsed_ns += (count * 1_000_000_000u64) / sample_rate.to_u64()
         if listening && elapsed_ns >= listening_until_ns {
-            print_line("detected: ${cfg.wake_phrase} (canceled after 5s)")
+            let command: str = command_from_transcript(cfg, transcript)
+            if !command.is_empty() {
+                print_line("transcript: ${command}")
+                print_line("no skill detected")
+            } else {
+                print_line("no command detected")
+            }
             return .Ok(())
         }
         offset = end

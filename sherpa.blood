@@ -128,6 +128,10 @@ pub fn make_recognizer_config(
     tokens: u64,
     provider: u64,
     decoding_method: u64,
+    modeling_unit: u64,
+    bpe_vocab: u64,
+    hotwords: u64,
+    hotwords_len: i32,
 ) -> OnlineRecognizerConfig {
     OnlineRecognizerConfig {
         feat_config: FeatureConfig { sample_rate: 16000i32, feature_dim: 80i32 },
@@ -140,8 +144,8 @@ pub fn make_recognizer_config(
             provider,
             debug: 0i32,
             model_type: 0u64,
-            modeling_unit: 0u64,
-            bpe_vocab: 0u64,
+            modeling_unit,
+            bpe_vocab,
             tokens_buf: 0u64,
             tokens_buf_size: 0i32,
             nemo_ctc: empty_single(),
@@ -155,13 +159,13 @@ pub fn make_recognizer_config(
         rule2_min_trailing_silence: 1.2f32,
         rule3_min_utterance_length: 20.0f32,
         hotwords_file: 0u64,
-        hotwords_score: 0.0f32,
+        hotwords_score: 2.0f32,
         ctc_fst_decoder_config: empty_ctc_fst(),
         rule_fsts: 0u64,
         rule_fars: 0u64,
         blank_penalty: 0.0f32,
-        hotwords_buf: 0u64,
-        hotwords_buf_size: 0i32,
+        hotwords_buf: hotwords,
+        hotwords_buf_size: hotwords_len,
         hr: empty_hr(),
     }
 }

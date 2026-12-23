@@ -145,7 +145,7 @@ asr_model_dir = ""
 model_provider = "openai"
 model_base_url = "http://127.0.0.1:${PORT}/v1"
 EOF
-OUT="$(env -u OPENAI_API_KEY "${BIN}" --config "${TMP}/missing-key.toml" run "please do the thing" 2>&1)"
+OUT="$(env -u OPENAI_API_KEY "${BIN}" --config "${TMP}/missing-key.toml" run "please do the thing" 2>&1 || true)"
 printf '%s\n' "${OUT}" | grep -q "API key environment variable OPENAI_API_KEY is not set" || {
     echo "missing key error not reported: ${OUT}" >&2
     exit 1

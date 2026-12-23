@@ -1,0 +1,61 @@
+namespace kestrel
+
+test "parses SentencePiece ModelProto pieces into bpe.vocab lines" {
+    let piece: std.bytes.Bytes = std.bytes.Bytes.new()
+    piece.push_byte(0x0au8) // field 1, wire 2: piece
+    piece.push_byte(4u8)
+    piece.push_str("▁A") // 4 UTF-8 bytes
+    piece.push_byte(0x15u8) // field 2, wire 5: score
+    piece.push_byte(0x00u8)
+    piece.push_byte(0x00u8)
+    piece.push_byte(0x00u8)
+    piece.push_byte(0x3fu8) // 0.5f32 little-endian
+    let model: std.bytes.Bytes = std.bytes.Bytes.new()
+    model.push_byte(0x0au8) // repeated pieces field 1
+    model.push_byte(piece.len().to_u8())
+    model.push_bytes(piece.view_of())
+    let text: str = match parse_bpe_model(std.bytes.Bytes.into_vec(model)) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            ""
+        },
+    }
+    assert text == "▁A 0.500000\n"
+    let empty: Vec<u8> = Vec.new<u8>()
+    assert parse_bpe_model(empty).is_err()
+}
+
+test "ensure_bpe_vocab exports bpe.model next to the model" {
+    provide { std.sys.Host } {
+        let dir: str = "/tmp/kestrel-bpe-test-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(dir.clone())? } catch { std.sys.IoError { .. } => () }
+        try { std.sys.Fs.create_dir(dir.clone())? } catch { std.sys.IoError { .. } => assert false }
+        let piece: std.bytes.Bytes = std.bytes.Bytes.new()
+        piece.push_byte(0x0au8)
+        piece.push_byte(4u8)
+        piece.push_str("▁A")
+        piece.push_byte(0x15u8)
+        piece.push_byte(0x00u8)
+        piece.push_byte(0x00u8)
+        piece.push_byte(0x00u8)
+        piece.push_byte(0x3fu8)
+        let model: std.bytes.Bytes = std.bytes.Bytes.new()
+        model.push_byte(0x0au8)
+        model.push_byte(piece.len().to_u8())
+        model.push_bytes(piece.view_of())
+        let model_path: str = std.path.join(dir.clone(), "bpe.model")
+        try { std.sys.write_text(model_path, std.bytes.Bytes.into_vec(model).to_str() ?? "")? } catch { std.sys.IoError { .. } => assert false }
+        let vocab_path: str = match ensure_bpe_vocab(dir.clone()) {
+            .Some(path) => path,
+            .None => {
+                assert false
+                ""
+            },
+        }
+        assert vocab_path == std.path.join(dir.clone(), "bpe.vocab")
+        let content: str = try { std.sys.Fs.read_text(vocab_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert content == "▁A 0.500000\n"
+        let _ = try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => () }
+    }
+}

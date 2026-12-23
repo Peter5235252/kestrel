@@ -84,7 +84,7 @@ test "rejects invalid values" {
 test "config text applies keys and overrides CLI" {
     provide { std.sys.Host } {
         let cfg: Config = default_config()
-        let text: str = "# comment\nasr_model_dir = \"/models/asr\"\ndevice = \"USB\"\nterminal = \"auto\"\nenergy_gate = 0.0045\ncooldown = 2.5\nwake_phrase = \"Hey Kestrel\"\nyield_to_hex = false\ndry_run = true\n"
+        let text: str = "# comment\nasr_model_dir = \"/models/asr\"\ndevice = \"USB\"\nterminal = \"auto\"\nenergy_gate = 0.0045\ncooldown = 2.5\nwake_phrase = \"Hey Kestrel\"\nwake_aliases = \"Kestrel, Castrel\"\nyield_to_hex = false\ndry_run = true\n"
         match apply_config_text(mut cfg, text) {
             .Ok(()) => {},
             .Err(e) => {
@@ -100,6 +100,7 @@ test "config text applies keys and overrides CLI" {
         assert !cfg.yield_to_hex
         assert cfg.dry_run
         assert cfg.wake_phrase == "Hey Kestrel"
+        assert cfg.wake_aliases == "Kestrel, Castrel"
     }
 }
 
@@ -176,5 +177,21 @@ test "config text ignores skills sections for top-level parsing" {
                 assert false
             },
         }
+    }
+}
+
+test "hidden execute transcript flag is parsed for the action worker" {
+    provide { std.sys.Host } {
+        let parsed: ParsedCommand = match parse_args(["--no-config", "--execute", "open terminal"]) {
+            .Ok(p) => p,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("parse_args failed: ${e}")
+                assert false
+                ParsedCommand { kind: .Run, config: default_config() }
+            },
+        }
+        assert parsed.kind is .Execute
+        assert parsed.config.run_text == "open terminal"
+        assert parse_args(["--no-config", "--execute"]).is_err()
     }
 }

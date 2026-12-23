@@ -62,3 +62,32 @@ test "audio rms matches quiet and loud chunks" {
     let loud: [f32; 1600] = [0.5; 1600]
     assert audio_rms(loud) > 0.49f32 && audio_rms(loud) < 0.51f32
 }
+
+test "adaptive gate rises above steady background noise" {
+    let gate: WakeGate = WakeGate.new(16000u32, 0.003f32)
+    let noise: [f32; 1600] = [0.004; 1600]
+    let i: u64 = 0u64
+    while i < 40u64 {
+        let _ = gate.filter(noise)
+        i += 1u64
+    }
+    assert effective_threshold(gate) > 0.004f32
+    assert gate.noise_floor > 0.001f32
+    let (action, _) = gate.filter(noise)
+    assert action == .Skip
+}
+
+test "adaptive gate returns to the configured floor in silence" {
+    let gate: WakeGate = WakeGate.new(16000u32, 0.01f32)
+    let loud: [f32; 1600] = [0.5; 1600]
+    let zeros: [f32; 1600] = [0.0; 1600]
+    let _ = gate.filter(loud)
+    let i: u64 = 0u64
+    while i < 20u64 {
+        let _ = gate.filter(zeros)
+        i += 1u64
+    }
+    assert effective_threshold(gate) == 0.01f32
+    let (action, _) = gate.filter(zeros)
+    assert action == .Skip
+}
