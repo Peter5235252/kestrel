@@ -18,16 +18,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ca-certificates curl tar bzip2 clang python3 jq openssl
-
+            ca-certificates curl tar bzip2 clang python3 jq openssl \
+            pkg-config libasound2-dev build-essential
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install Blood 0.0.19
-        run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          BLOOD_VERSION=0.0.19 sh install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Fetch native dependencies
         run: bash scripts/fetch-deps.sh
@@ -38,19 +34,16 @@ jobs:
       - name: Service manager tests
         run: bash tests/service_managers_test.sh
 
-      - name: Check
-        run: BLOOD_CC="$GITHUB_WORKSPACE/tools/clang-wrap" blood check
-
-      - name: Test
-        run: BLOOD_CC="$GITHUB_WORKSPACE/tools/clang-wrap" blood test
+      - name: Rust tests
+        run: cargo test --locked --verbose
 
       - name: Build
         env:
-          BLOOD_CC: ${{ github.workspace }}/tools/clang-wrap
           KESTREL_DEV_RPATH: "0"
         run: |
+          cargo build --release --locked
           mkdir -p dist
-          blood build kestrel.main -o dist/kestrel
+          cp target/release/kestrel dist/kestrel
 
       - name: Cache bundled Hex
         uses: actions/cache@v4
