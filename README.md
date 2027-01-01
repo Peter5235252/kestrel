@@ -6,8 +6,9 @@ speech locally with a current 2026 streaming ASR model, runs deterministic
 local skills without any LLM or network call, and reaches for screen and
 accessibility context only when a request needs it.
 
-Written in [Blood](https://blood-lang.org), Anomaly's memory-safe systems
-language. The streaming ASR binding, WAV reader and child reaping are pure Blood; the only C file left is the miniaudio microphone-capture bridge.
+Written in memory-safe **Rust**. The streaming ASR binding, WAV reader,
+microphone capture (cpal) and desktop adapters are Rust; the only C dependency
+is the sherpa-onnx runtime FFI boundary.
 Successor to the archived
 [opencode-voice](https://github.com/Peter5235252/opencode-voice).
 
@@ -571,8 +572,9 @@ missing optional tools are warnings.
   agents.
 - **Structured Linux desktop control:** window-manager and accessibility
   adapters for both Wayland and X11, not macOS-only accessibility scripting.
-- **Tiny Blood binary:** no Electron, no Python runtime; C is used only for
-  miniaudio microphone capture (sherpa-onnx 2.0.4 is called directly from Blood).
+- **Small native Rust binary:** no Electron, no Python runtime; microphone
+  capture uses safe Rust via cpal and sherpa-onnx 2.0.4 is called through a
+  narrow FFI boundary.
 - **Extensible by plain files:** custom skill phrases and commands in one TOML
   file; optional planner behind a strict JSON action protocol.
 - **Works on real Linux desktops:** rootless init support, checksummed releases,
@@ -581,12 +583,12 @@ missing optional tools are warnings.
 
 ## How it works
 
-1. `miniaudio` (`native/audio.c`) captures microphone audio into a ring buffer;
-   Blood polls it non-blockingly.
+1. Safe Rust `cpal` captures microphone audio into a ring buffer; the listener
+   polls it non-blockingly.
 2. An adaptive RMS gate tracks the room-noise floor and skips quiet audio,
    keeping a small preroll. Speech is fed to the **2026 X-ASR streaming
    transducer** through sherpa-onnx 2.0.4, with the wake phrase and aliases as
-   hotwords (`modified_beam_search`). `bpe.blood` exports `bpe.model` to
+   hotwords (`modified_beam_search`). `src/bpe.rs` exports `bpe.model` to
    `bpe.vocab` on first start when needed.
 3. Partial transcripts are checked for the wake phrase with exact token and
    small-typo matching (including configured aliases). Wake + command can be
@@ -607,45 +609,43 @@ missing optional tools are warnings.
    reactions while Hex is recording. The main loop reaps detached children and
    polls pause/resume state every 200 ms.
 
-## Blood workspace
+## Rust workspace
 
 | File | Purpose |
 | --- | --- |
-| `main.blood` | listener loop, ASR wake/skill matching, dispatch, CLI entrypoint |
-| `asr.blood`, `sherpa.blood`, `bpe.blood` | streaming ASR via direct Blood FFI to sherpa-onnx 2.0.4; automatic bpe.model → bpe.vocab export for hotwords |
-| `wav.blood` | pure-Blood WAV reader + offline ASR test mode |
-| `skills.blood` | built-in skill registry, custom `[[skills]]`, fuzzy wake and leading-skill matching |
-| `planner.blood` | plan JSON parsing, planner invocation, natural templates |
-| `desktop.blood`, `actions.blood`, `screen.blood` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR, folder/app launching |
-| `config.blood`, `control.blood`, `diagnostics.blood`, `notify.blood` | config/CLI, control files, doctor/calibrate, async notifications and sound cues |
-| `launcher.blood`, `opencode.blood`, `hex.blood`, `help.blood`, `wav.blood` | terminal launching, integrations, help, WAV test |
-| `gate.blood`, `audio.blood`, `ffi.blood` | adaptive noise-floor RMS gate, audio capture, FFI boundary + Blood child reaping |
+| `src/lib.rs`, `src/main.rs` | listener loop, ASR wake/skill matching, dispatch, CLI entrypoint |
+| `src/asr.rs`, `src/bpe.rs` | streaming ASR via direct FFI to sherpa-onnx 2.0.4; automatic bpe.model → bpe.vocab export for hotwords |
+| `src/wav.rs` | pure-Rust WAV reader + offline ASR test mode |
+| `src/skills.rs` | built-in skill registry, custom `[[skills]]`, fuzzy wake and leading-skill matching |
+| `src/planner.rs` | plan JSON parsing, planner invocation, natural templates |
+| `src/desktop.rs`, `src/actions.rs`, `src/screen.rs` | X11/Wayland window/input adapters, AT-SPI, screenshot/OCR, folder/app launching |
+| `src/config.rs`, `src/control.rs`, `src/diagnostics.rs`, `src/notify.rs` | config/CLI, control files, doctor/calibrate, async notifications and sound cues |
+| `src/launcher.rs`, `src/opencode.rs`, `src/hex.rs`, `src/help.rs` | terminal launching, integrations, help, WAV test |
+| `src/gate.rs`, `src/audio.rs`, `src/executor.rs`, `src/providers.rs` | adaptive noise-floor RMS gate, cpal audio capture, skill execution, model providers |
 | `packaging/hex/` | bundled Hex license and third-party notices |
-| `native/audio.c` | only remaining C file: miniaudio microphone-capture bridge |
 
 ## Build
 
-Builds run on GitHub Actions (Ubuntu 24.04, Blood 0.0.19, Clang). The workflow
-fetches and verifies pinned native deps (sherpa-onnx 2.0.4), runs `blood check`,
-64 Blood tests, shell service-manager/screen-context/planner-desktop/capabilities/provider
-tests, a real 2026-model streaming ASR transcribe test, builds, verifies and
-bundles Hex 3.9.1 (`scripts/fetch-hex.sh`), packages, and publishes checksummed
-release tarballs.
+Builds run on GitHub Actions (Ubuntu 24.04, stable Rust, Clang/linker, ALSA
+headers). The workflow fetches and verifies pinned native deps (sherpa-onnx
+2.0.4), runs `cargo test`, shell service-manager/screen-context/planner-desktop/capabilities/provider
+tests, a real 2026-model streaming ASR transcribe test, builds the release
+binary, verifies and bundles Hex 3.9.1 (`scripts/fetch-hex.sh`), packages, and
+publishes checksummed release tarballs.
 
 Local development:
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
 bash scripts/fetch-deps.sh
-export BLOOD_CC="$PWD/tools/clang-wrap"
-blood check
-blood test
+cargo test
 bash tests/service_managers_test.sh
+cargo build --release
+cp target/release/kestrel bin/kestrel
 bash tests/screen_context_test.sh ./bin/kestrel
 bash tests/planner_desktop_test.sh ./bin/kestrel
 bash tests/capabilities_test.sh ./bin/kestrel
+bash tests/provider_test.sh ./bin/kestrel
 bash scripts/fetch-hex.sh "$HOME/.local/lib/kestrel/hex"   # optional bundled Hex
-blood build kestrel.main -o bin/kestrel
 ```
 
 Release builds set `KESTREL_DEV_RPATH=0` so only `$ORIGIN`/`lib` RUNPATHs remain.
@@ -707,4 +707,4 @@ MIT — Copyright (c) 2026 Cseman Péter.
 
 The streaming ASR model is
 [`sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05`](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)
-and is licensed separately by its authors. miniaudio is public domain/MIT-0.
+and is licensed separately by its authors.

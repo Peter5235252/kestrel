@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# Fetch and verify the native C dependencies used by the Blood build:
-#   vendor/miniaudio.h                      microphone capture (miniaudio 0.11.26)
+# Fetch and verify the native dependencies used by the Rust build:
 #   vendor/sherpa-onnx/include/c-api.h      streaming ASR C API
 #   vendor/sherpa-onnx/lib/*.so             sherpa-onnx + onnxruntime shared libraries
+#
+# Microphone capture is implemented in safe Rust with cpal (ALSA/PipeWire).
 #
 # Every download and extracted file is checked against a pinned SHA-256.
 set -euo pipefail
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 VENDOR="${ROOT}/vendor"
-MINIAUDIO_TAG="${MINIAUDIO_TAG:-0.11.26}"
 SHERPA_VERSION="${SHERPA_VERSION:-2.0.4}"
 SHERPA_DIR="${VENDOR}/sherpa-onnx"
 
-if [ "${MINIAUDIO_TAG}" = "0.11.26" ]; then
-    MINIAUDIO_SHA256="${MINIAUDIO_SHA256:-6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e}"
-fi
 if [ "${SHERPA_VERSION}" = "2.0.4" ]; then
     SHERPA_ARCHIVE_SHA256="${SHERPA_ARCHIVE_SHA256:-aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242}"
     SHERPA_CAPI_SHA256="${SHERPA_CAPI_SHA256:-584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b}"
@@ -40,7 +37,6 @@ verify_sha256() {
     fi
 }
 
-need_hash MINIAUDIO_SHA256
 need_hash SHERPA_ARCHIVE_SHA256
 need_hash SHERPA_CAPI_SHA256
 need_hash SHERPA_CAPI_LIB_SHA256
@@ -51,13 +47,6 @@ command -v sha256sum >/dev/null 2>&1 || {
 }
 
 mkdir -p "${VENDOR}" "${SHERPA_DIR}/include" "${SHERPA_DIR}/lib"
-
-if [ ! -s "${VENDOR}/miniaudio.h" ]; then
-    printf 'Fetching miniaudio %s...\n' "${MINIAUDIO_TAG}"
-    curl -fsSL "https://raw.githubusercontent.com/mackron/miniaudio/${MINIAUDIO_TAG}/miniaudio.h" \
-        -o "${VENDOR}/miniaudio.h"
-fi
-verify_sha256 "${MINIAUDIO_SHA256}" "${VENDOR}/miniaudio.h"
 
 SHERPA_CAPI="${SHERPA_DIR}/lib/libsherpa-onnx-c-api.so"
 SHERPA_ONNX="${SHERPA_DIR}/lib/libonnxruntime.so"
